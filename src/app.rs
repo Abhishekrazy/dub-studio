@@ -138,6 +138,7 @@ pub struct DubStudioApp {
     selected_id: Option<String>,
     selected_speaker: String,
     spk_search: String,
+    spk_merge_into: String,
     spk_filter_lines: bool,
     show_add_spk: bool,
     new_spk_name: String,
@@ -255,6 +256,7 @@ impl DubStudioApp {
             selected_id: None,
             selected_speaker: String::new(),
             spk_search: String::new(),
+            spk_merge_into: String::new(),
             spk_filter_lines: false,
             show_add_spk: false,
             new_spk_name: String::new(),
@@ -713,6 +715,27 @@ impl DubStudioApp {
                     let pid = p.to_owned();
                     self.run_op(json!({ "op": "episodes" }), ctx);
                     self.load_project(&pid, ctx);
+                }
+            }
+            "avatar" => {
+                if let (Some(spk), Some(av)) = (
+                    v.get("speaker").and_then(|x| x.as_str()),
+                    v.get("avatar").and_then(|x| x.as_str()),
+                ) {
+                    self.speakers_info.entry(spk.to_owned()).or_default().avatar = av.to_owned();
+                }
+            }
+            "avatars" => {
+                if let Some(items) = v.get("items").and_then(|x| x.as_array()) {
+                    for it in items {
+                        if let (Some(spk), Some(av)) = (
+                            it.get("speaker").and_then(|x| x.as_str()),
+                            it.get("avatar").and_then(|x| x.as_str()),
+                        ) {
+                            self.speakers_info.entry(spk.to_owned()).or_default().avatar =
+                                av.to_owned();
+                        }
+                    }
                 }
             }
             "project-deleted" => {
@@ -2633,6 +2656,18 @@ impl DubStudioApp {
     fn render_stage_3(&mut self, ui: &mut Ui, t: &Tokens, ctx: &egui::Context) {
         let spk_keys = self.all_speaker_codes();
         ui.horizontal_wrapped(|ui| {
+            // the selected speaker's face, when the face pass (or the editor) gave us one
+            let avatar = self
+                .speakers_info
+                .get(&self.selected_speaker)
+                .map(|s| s.avatar.clone())
+                .unwrap_or_default();
+            if !avatar.is_empty() && std::path::Path::new(&avatar).is_file() {
+                ui.add(
+                    egui::Image::new(format!("file://{}", avatar.replace('\\', "/")))
+                        .fit_to_exact_size(egui::vec2(34.0, 34.0)),
+                );
+            }
             ui.heading(format!("Stage 3 — Speakers, Gender & Voice Cast ({} speakers)", spk_keys.len()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary_btn(ui, t, "2. Build Voice References").clicked() {
@@ -2640,6 +2675,9 @@ impl DubStudioApp {
                 }
                 if ui.button("1. Detect Speakers").clicked() {
                     self.run_stage("diarize", json!({}), ctx);
+                }
+                if !self.project.is_empty() && ui.button("3. Find Faces").clicked() {
+                    self.run_op(json!({ "op": "faces", "project": self.project.clone() }), ctx);
                 }
             });
         });
@@ -2680,6 +2718,125 @@ impl DubStudioApp {
                 }
             });
         });
+
+        // Speaker face: capture the frame on screen, reuse a saved speaker, or pick a file.
+        if !self.selected_speaker.is_empty() && !self.project.is_empty() {
+            let spk = self.selected_speaker.clone();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("SPEAKER FACE").small().color(t.muted));
+                if ui.button("Capture at preview").clicked() {
+                    let tsec = if self.insp_start > 0.0 { self.insp_start } else { 0.0 };
+                    self.run_op(
+                        json!({ "op": "capture_face", "project": self.project.clone(),
+                                "speaker": spk.clone(), "time": tsec }),
+                        ctx,
+                    );
+                }
+                if ui.button("Face from file...").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
+                        .pick_file()
+                    {
+                        self.run_op(
+                            json!({ "op": "set_avatar", "project": self.project.clone(),
+                                    "speaker": spk.clone(), "image": p.display().to_string() }),
+                            ctx,
+                        );
+                    }
+                }
+                if ui.button("Use saved voice's face").clicked() {                    let saved = self
+                        .speakers_info
+                        .get(&spk)
+                        .map(|s| s.voice_profile.clone())
+                        .unwrap_or_default();
+                    if !saved.is_empty() {
+                        let stem = std::path::Path::new(&saved)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let cand = root().join("voices").join(format!("{stem}.jpg"));
+                        if cand.is_file() {
+                            self.run_op(
+                                json!({ "op": "set_avatar", "project": self.project.clone(),
+                                        "speaker": spk.clone(),
+                                        "image": cand.display().to_string() }),
+                                ctx,
+                            );
+                        }
+                    }
+                }
+            });
+
+            // Candidate faces found in this speaker's own lines: click one to use it.
+            let cand_file = root()
+                .join("dub_output")
+                .join(&self.project)
+                .join("avatars")
+                .join("candidates.json");
+            let mut cands: Vec<(String, String, String)> = Vec::new();
+            if let Ok(txt) = std::fs::read_to_string(&cand_file) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    if let Some(arr) = v.get(&spk).and_then(|x| x.as_array()) {
+                        for o in arr {
+                            let cl = o.get("cluster").map(|c| c.to_string()).unwrap_or_default();
+                            let av = o.get("avatar").and_then(|a| a.as_str()).unwrap_or("");
+                            let sh = o.get("share").and_then(|s| s.as_f64()).unwrap_or(0.0);
+                            if !av.is_empty() {
+                                cands.push((cl.clone(), av.to_owned(), format!("face {} - {:.0}%", cl, sh * 100.0)));
+                            }
+                        }
+                    }
+                }
+            }
+            if !cands.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("PICK FACE").small().color(t.muted));
+                    for (cluster, path, tip) in &cands {
+                        if !std::path::Path::new(path).is_file() {
+                            continue;
+                        }
+                        let img = egui::Image::new(format!("file://{}", path.replace('\\', "/")))
+                            .fit_to_exact_size(egui::vec2(34.0, 34.0))
+                            .sense(egui::Sense::click());
+                        if ui.add(img).on_hover_text(tip.clone()).clicked() {
+                            self.run_op(
+                                json!({ "op": "pick_face", "project": self.project.clone(),
+                                        "speaker": spk.clone(), "cluster": cluster }),
+                                ctx,
+                            );
+                        }
+                    }
+                });
+            }
+
+            // Same character split across two speaker ids? Fold one into the other.
+            let others: Vec<String> = spk_keys.iter().filter(|s| **s != spk).cloned().collect();
+            if !others.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("MERGE").small().color(t.muted));
+                    if self.spk_merge_into.is_empty() || !others.contains(&self.spk_merge_into) {
+                        self.spk_merge_into = others[0].clone();
+                    }
+                    let lbl = speaker_label(&self.spk_merge_into, &self.speakers_info);
+                    bounded_combo(ui, "s3_merge", 190.0, &lbl, |ui| {
+                        for o in &others {
+                            ui.selectable_value(
+                                &mut self.spk_merge_into,
+                                o.clone(),
+                                speaker_label(o, &self.speakers_info),
+                            );
+                        }
+                    });
+                    if ui.button(format!("Merge {} into {}", spk, self.spk_merge_into)).clicked() {
+                        self.run_op(
+                            json!({ "op": "merge_speakers", "project": self.project.clone(),
+                                    "from": spk.clone(), "into": self.spk_merge_into.clone() }),
+                            ctx,
+                        );
+                    }
+                });
+            }
+        }
 
         if self.show_add_spk {
             ui.add_space(4.0);

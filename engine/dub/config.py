@@ -81,6 +81,7 @@ class Settings:
         # diarization
         self.diarizer = "auto"                    # auto | sherpa | pyannote | wavlm
         self.diar_threshold = 0.65                # higher = fewer, larger speaker clusters
+        self.faces = True                         # give every speaker a face avatar
         self.speakers: int | None = None          # force exactly N voices
         self.max_speakers = 8                     # cap when auto-detecting
         self.min_segment_for_reference = 2.5   # seconds
@@ -124,8 +125,7 @@ class Settings:
         self.tail_pad = 0.18           # let lines run slightly past the last voiced frame
         self.align = "auto"            # auto|center|start — centre lines that cannot fill the slot
         self.auto_speed = False         # derive global speed from this episode's own ratio
-        # translation
-        # "facebook/nllb-200-distilled-600M" | "indic-trans2" | "best-of-both"
+        # translation        # "facebook/nllb-200-distilled-600M" | "indic-trans2" | "best-of-both"
         # | "hy-mt3" / "hy-mt3-1.8b" / "hy-mt3-7b" (Tencent Hy-MT3, 102 languages)
         self.mt_model = os.environ.get("AUDIO8_MT_MODEL", "facebook/nllb-200-distilled-600M")
         # emotion

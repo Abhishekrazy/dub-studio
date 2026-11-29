@@ -185,6 +185,7 @@ class SpeakerInfo:
     voice_type: str = "auto"                            # female / male / girl / boy / elderly
     gender: str = ""                                    # female / male, measured from pitch
     f0: float = 0.0
+    avatar: str = ""                                    # path to the speaker's face crop
 
 
 NON_SPEECH = ("[", "(", "♪", "…")
@@ -717,6 +718,36 @@ class Dubber:
         if changed:
             self.log(f"timing refined on {changed}/{len(self.segments)} segments (speech-only boundaries)")
 
+    # ------------------------------------------------------------------ stage 4b
+    def make_avatars(self, on_event=None) -> dict:
+        """Attach a face to each speaker.
+
+        Diarization already told us which lines belong to whom, so only those
+        lines are decoded — a handful of frames per speaker instead of the
+        whole episode.
+        """
+        if not getattr(self.settings, "faces", True):
+            return {}
+        from .faces import speaker_avatars
+
+        video = self.info.get("video") or str(self.video)
+        if not video or not Path(video).is_file() or not self.speakers:
+            return {}
+        _emit_ev(on_event, "line", 0, 100, "Looking for each speaker's face...")
+        try:
+            found = speaker_avatars(
+                video, self.segments, list(self.speakers), self.work / "avatars", log=self.log
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"face pass skipped ({type(exc).__name__}: {exc})")
+            return {}
+        for key, info in found.items():
+            sp = self.speakers.get(key)
+            if sp is not None:
+                sp.avatar = info.get("avatar") or ""
+        self.log(f"avatar: matched faces for {len(found)}/{len(self.speakers)} speakers")
+        return found
+
     # ------------------------------------------------------------------ stage 4
     def diarize(self, on_event=None) -> None:
         from .diarize import Diarizer, cluster_speakers, relabel_by_first_appearance
@@ -757,6 +788,7 @@ class Dubber:
                     )
                     self.log(f"speakers found: {len(counts)} -> {detail}")
                     self.diarizer_used = diar.name
+                    self.make_avatars(on_event=on_event)
                     _emit_ev(
                         on_event,
                         "segment-patch",
@@ -840,6 +872,7 @@ class Dubber:
             durs[seg.speaker] = durs.get(seg.speaker, 0.0) + seg.dur
         detail = ", ".join(f"{k}:{counts[k]} lines/{durs[k]/60:.1f}min" for k in sorted(counts))
         self.log(f"speakers found: {len(counts)} -> {detail}")
+        self.make_avatars(on_event=on_event)
         _emit_ev(
             on_event,
             "segment-patch",

@@ -378,6 +378,9 @@ pub struct SpeakerInfo {
     pub reference: String,
     #[serde(default)]
     pub segments: usize,
+    /// JPEG of the speaker's face, found by the face pass or captured by hand.
+    #[serde(default)]
+    pub avatar: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

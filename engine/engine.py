@@ -1593,6 +1593,130 @@ def op_rediarize(spec: dict) -> int:
     return 0
 
 
+def op_faces(spec: dict) -> int:
+    """Find (or re-find) a face for every speaker, using only their own lines."""
+    dubber, _data = _dubber_for(spec.get("project") or "")
+    if spec.get("speakers"):
+        dubber.settings.speakers = int(spec["speakers"])
+    found = dubber.make_avatars()
+    dubber.save_project()
+    emit(type="avatars", items=[{"speaker": k, **v} for k, v in found.items()])
+    emit(type="done", output=f"{len(found)} speaker face(s)")
+    return 0
+
+
+def op_capture_face(spec: dict) -> int:
+    """Take the face on screen at `time` and give it to `speaker`."""
+    project = spec.get("project") or ""
+    speaker = spec.get("speaker") or ""
+    stamp = float(spec.get("time") or 0)
+    dubber, _data = _dubber_for(project)
+    if speaker not in dubber.speakers:
+        emit(type="error", msg=f"no such speaker: {speaker}")
+        return 1
+    from dub.faces import face_at
+
+    video = dubber.info.get("video") or str(dubber.video)
+    path = face_at(video, stamp, dubber.work / "avatars" / f"{speaker}.jpg")
+    if not path:
+        emit(type="error", msg=f"no face found at {stamp:.2f}s")
+        return 1
+    dubber.speakers[speaker].avatar = path
+    dubber.save_project()
+    emit(type="avatar", speaker=speaker, avatar=path)
+    emit(type="done", output=path)
+    return 0
+
+
+def op_set_avatar(spec: dict) -> int:
+    """Use an image file as a speaker's face."""
+    import shutil
+
+    project = spec.get("project") or ""
+    speaker = spec.get("speaker") or ""
+    image = spec.get("image") or ""
+    dubber, _data = _dubber_for(project)
+    if speaker not in dubber.speakers:
+        emit(type="error", msg=f"no such speaker: {speaker}")
+        return 1
+    if not image or not Path(image).is_file():
+        emit(type="error", msg=f"no such image: {image}")
+        return 1
+    out_dir = dubber.work / "avatars"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / f"{speaker}.jpg"
+    try:
+        from PIL import Image as _Image
+
+        _Image.open(image).convert("RGB").resize((160, 160)).save(dest, quality=92)
+    except Exception:  # noqa: BLE001
+        shutil.copyfile(image, dest)
+    dubber.speakers[speaker].avatar = str(dest)
+    dubber.save_project()
+    emit(type="avatar", speaker=speaker, avatar=str(dest))
+    emit(type="done", output=str(dest))
+    return 0
+
+
+def op_pick_face(spec: dict) -> int:
+    """Use one of the detected candidate faces for a speaker."""
+    import shutil
+
+    project = spec.get("project") or ""
+    speaker = spec.get("speaker") or ""
+    cluster = spec.get("cluster")
+    dubber, _data = _dubber_for(project)
+    if speaker not in dubber.speakers:
+        emit(type="error", msg=f"no such speaker: {speaker}")
+        return 1
+    cand_file = dubber.work / "avatars" / "candidates.json"
+    if not cand_file.is_file():
+        emit(type="error", msg="no face candidates yet — run faces first")
+        return 1
+    data = json.loads(cand_file.read_text(encoding="utf-8"))
+    options = data.get(speaker) or []
+    chosen = next((o for o in options if str(o.get("cluster")) == str(cluster)), None)
+    if chosen is None:
+        emit(type="error", msg=f"no candidate {cluster} for {speaker}")
+        return 1
+    dest = dubber.work / "avatars" / f"{speaker}.jpg"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(chosen["avatar"], dest)
+    dubber.speakers[speaker].avatar = str(dest)
+    dubber.save_project()
+    emit(type="avatar", speaker=speaker, avatar=str(dest))
+    emit(type="done", output=str(dest))
+    return 0
+
+
+def op_merge_speakers(spec: dict) -> int:
+    """Fold one speaker into another (same character split by diarization)."""
+    project = spec.get("project") or ""
+    src = spec.get("from") or ""
+    dst = spec.get("into") or ""
+    dubber, _data = _dubber_for(project)
+    if src not in dubber.speakers or dst not in dubber.speakers:
+        emit(type="error", msg=f"no such speaker: {src if src not in dubber.speakers else dst}")
+        return 1
+    if src == dst:
+        emit(type="error", msg="cannot merge a speaker into itself")
+        return 1
+    moved = 0
+    for seg in dubber.segments:
+        if seg.speaker == src:
+            seg.speaker = dst
+            moved += 1
+    keep = dubber.speakers[dst]
+    drop = dubber.speakers.pop(src)
+    keep.segments = (keep.segments or 0) + (drop.segments or 0)
+    if not keep.avatar and drop.avatar:
+        keep.avatar = drop.avatar
+    dubber.save_project()
+    emit(type="speakers-merged", **{"from": src, "into": dst}, moved=moved)
+    emit(type="done", output=f"{moved} line(s) moved {src} -> {dst}")
+    return 0
+
+
 OPS = {
     "dub": op_dub,
     "episodes": op_episodes,
@@ -1606,6 +1730,11 @@ OPS = {
     "english": op_english,
     "retranslate": op_retranslate,
     "rediarize": op_rediarize,
+    "faces": op_faces,
+    "capture_face": op_capture_face,
+    "set_avatar": op_set_avatar,
+    "pick_face": op_pick_face,
+    "merge_speakers": op_merge_speakers,
     "stage": op_stage,
     "set_timing": op_set_timing,
     "new_project": op_new_project,
