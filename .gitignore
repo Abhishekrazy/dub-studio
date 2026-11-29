@@ -1,0 +1,37 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Installer output (rebuild with scripts/build-windows.ps1)
+/target/release/bundle/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Engine runtime data — models, caches and user projects never belong in git
+hf-cache/
+models/
+ffmpeg/
+python/
+dub_output/
+Dubbed/
+outputs/
+voices/
+logs/
+*.wav
+*.mkv
+*.mp4
+
+# Local job files passed to engine.py
+job*.json
+stats.json
+.opensubtitles_key
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

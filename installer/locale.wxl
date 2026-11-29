@@ -1,0 +1,8 @@
+<WixLocalization Culture="en-us" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="Lang">1033</String>
+  <String Id="Codepage">1252</String>
+  <String Id="LaunchApp">Launch Dub Studio</String>
+  <String Id="DowngradeErrorMessage">A newer version of Dub Studio is already installed.</String>
+  <String Id="PathEnvVarFeature">Add the install location of the Dub Studio executable to the PATH system environment variable.</String>
+  <String Id="InstallAppFeature">Installs Dub Studio (Pure Native Rust Desktop App).</String>
+</WixLocalization>
