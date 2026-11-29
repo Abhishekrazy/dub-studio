@@ -565,9 +565,41 @@ class Dubber:
             self.log(f"embedded subtitle extraction failed ({type(exc).__name__}); using ASR")
         return None
 
+    def _restore_speakers(self, previous: list[tuple[float, float, str]]) -> None:
+        """Keep speaker labels when the lines are re-transcribed.
+
+        Re-running ASR/subtitles rebuilds every Segment, which used to reset all
+        of them to S1 and silently throw the diarization away. Carry a label
+        over when the new line genuinely sits on an old one.
+        """
+        if not previous or not self.segments:
+            return
+        kept = 0
+        for seg in self.segments:
+            best, best_overlap = "", 0.0
+            for start, end, speaker in previous:
+                overlap = min(seg.end, end) - max(seg.start, start)
+                if overlap > best_overlap:
+                    best, best_overlap = speaker, overlap
+            dur = max(0.01, seg.end - seg.start)
+            if best and best_overlap >= 0.5 * dur:
+                seg.speaker = best
+                kept += 1
+        if kept:
+            self.log(f"kept speaker labels on {kept}/{len(self.segments)} re-transcribed lines")
+        if kept < len(self.segments) and len(self.speakers) > 1:
+            missing = len(self.segments) - kept
+            self.log(
+                f"{missing} line(s) have no speaker match — re-run Speakers & Voices "
+                f"to re-assign them"
+            )
+
     def extract_text(self, on_event=None) -> None:
         from .asr import guess_lang_from_text
 
+        previous_speakers = [
+            (s.start, s.end, s.speaker) for s in self.segments if getattr(s, "speaker", "")
+        ]
         _emit_ev(on_event, "line", 0, 100, "Checking embedded & sidecar subtitles...")
         cue_source = self.subtitle or subs.find_sidecar(self.video)
         if cue_source is None:
@@ -596,6 +628,7 @@ class Dubber:
                     lines=[_seg_payload(s) for s in self.segments],
                 )
                 self._fill_gaps_from_asr(on_event=on_event)
+                self._restore_speakers(previous_speakers)
                 return
             self.log(f"subtitle file {cue_source.name} had no usable cues; falling back to ASR")
 
@@ -641,6 +674,7 @@ class Dubber:
                 for i, s in enumerate(segments)
             ]
         self.log(f"text from ASR: {len(self.segments)} segments, language={self.lang}")
+        self._restore_speakers(previous_speakers)
 
     # ------------------------------------------------------------------ stage 3b
     def refine_timing(self) -> None:

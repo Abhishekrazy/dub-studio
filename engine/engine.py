@@ -1578,6 +1578,21 @@ def op_project_meta(spec: dict) -> int:
     return 0
 
 
+def op_rediarize(spec: dict) -> int:
+    """Re-run speaker detection on an existing project — no transcription."""
+    proj = spec.get("project") or ""
+    dubber, _data = _dubber_for(proj)
+    if spec.get("speakers"):
+        dubber.settings.speakers = int(spec["speakers"])
+    if spec.get("threshold"):
+        dubber.settings.diar_threshold = float(spec["threshold"])
+    emit(type="stage", i=1, n=1, msg="listening for speakers...")
+    dubber.diarize(on_event=lambda k, i, n, m, **extra: emit(type=k, i=i, n=n, msg=m, **extra))
+    dubber.save_project()
+    emit(type="done", output=f"{len(dubber.speakers)} speaker(s)")
+    return 0
+
+
 OPS = {
     "dub": op_dub,
     "episodes": op_episodes,
@@ -1590,6 +1605,7 @@ OPS = {
     "scan": op_scan,
     "english": op_english,
     "retranslate": op_retranslate,
+    "rediarize": op_rediarize,
     "stage": op_stage,
     "set_timing": op_set_timing,
     "new_project": op_new_project,
