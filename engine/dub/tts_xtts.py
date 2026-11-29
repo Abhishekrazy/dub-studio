@@ -11,7 +11,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from .config import ROOT  # the data root (holds .venv-xtts, tools/)
 VENV_PY = ROOT / ".venv-xtts" / "Scripts" / "python.exe"
 SERVER = ROOT / "tools" / "xtts_server.py"
 PORT = 7871

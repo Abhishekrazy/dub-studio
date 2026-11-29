@@ -28,11 +28,13 @@ try:  # always speak UTF-8, whatever console started us
 except Exception:
     pass
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+# The engine lives in <data-root>/engine/ in the repo layout, so its own folder
+# is not the data root. dub.config owns that decision (AUDIO8_ROOT, else the
+# nearest folder with .venv/hf-cache); everything here follows it so the UI and
+# the pipeline can never disagree about where a project is.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from dub.config import DUB_ROOT, OUTPUT_ROOT as DUBBED_ROOT, ROOT  # noqa: E402
 
-DUB_ROOT = ROOT / "dub_output"
-DUBBED_ROOT = ROOT / "Dubbed"
 VOICES_ROOT = ROOT / "voices"
 
 

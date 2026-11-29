@@ -10,7 +10,7 @@ import os
 import shutil
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from .config import ROOT  # the data root, not the engine folder
 
 # label, repo id, approximate download size in GB (measured on a real install)
 MODELS: list[tuple[str, str, float, bool]] = [
