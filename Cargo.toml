@@ -1,6 +1,6 @@
 [package]
 name = "audio8-dub-app"
-version = "0.3.22"
+version = "0.3.23"
 edition = "2024"
 description = "Dub Studio — pure native Rust dubbing workbench"
 build = "build.rs"

@@ -63,19 +63,37 @@ pub fn root() -> PathBuf {
     }
 }
 
-/// `engine/engine.py` in the repo layout, `engine.py` in a flat install.
+/// Where the Python engine lives.
+///
+/// `AUDIO8_ENGINE` wins if set. Otherwise try, for every candidate root:
+/// `engine/engine.py` (repo / install layout), `rust-app/engine/engine.py`
+/// (a checkout sitting inside the data root) and `engine.py` (flat install),
+/// then one level of subdirectories, so a clone named anything works.
 pub fn engine_script() -> PathBuf {
+    if let Ok(v) = std::env::var("AUDIO8_ENGINE") {
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
+    }
     let dirs = candidates();
     for c in &dirs {
-        let nested = c.join("engine").join("engine.py");
-        if nested.is_file() {
-            return nested;
+        for rel in ["engine/engine.py", "rust-app/engine/engine.py", "engine.py"] {
+            let p = c.join(rel);
+            if p.is_file() {
+                return p;
+            }
         }
     }
     for c in &dirs {
-        let flat = c.join("engine.py");
-        if flat.is_file() {
-            return flat;
+        if let Ok(entries) = std::fs::read_dir(c) {
+            let mut subdirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            subdirs.sort();
+            for sub in subdirs {
+                let p = sub.join("engine").join("engine.py");
+                if p.is_file() {
+                    return p;
+                }
+            }
         }
     }
     root().join("engine").join("engine.py")
