@@ -231,6 +231,8 @@ lines (no full-video scan):
   START), **Face from file…**, and **Use saved voice's face**.
 - The clustering threshold defaults to `0.6` cosine distance and can be overridden
   with `AUDIO8_FACE_GROUP_THRESHOLD` (0.45 is tight, 0.75 over-merges).
+- **Find Faces re-detects from scratch**, so manual group merges and picked
+  avatars are reset by a new face pass — merge/pick after the last Find Faces.
 
 Output lives in `<project>/avatars/`: `S*.jpg`, `candidates.json`,
 `groups.json`, `groups/G*.jpg`, `groups/G*_sheet.png`, `groups/G*/`.
