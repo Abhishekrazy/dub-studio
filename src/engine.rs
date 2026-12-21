@@ -381,6 +381,9 @@ pub struct SpeakerInfo {
     /// JPEG of the speaker's face, found by the face pass or captured by hand.
     #[serde(default)]
     pub avatar: String,
+    /// Face group id (e.g. "G2") the avatar came from, if any.
+    #[serde(default)]
+    pub avatar_group: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

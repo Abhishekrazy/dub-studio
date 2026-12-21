@@ -1622,8 +1622,9 @@ def op_capture_face(spec: dict) -> int:
         emit(type="error", msg=f"no face found at {stamp:.2f}s")
         return 1
     dubber.speakers[speaker].avatar = path
+    dubber.speakers[speaker].avatar_group = ""
     dubber.save_project()
-    emit(type="avatar", speaker=speaker, avatar=path)
+    emit(type="avatar", speaker=speaker, avatar=path, group="")
     emit(type="done", output=path)
     return 0
 
@@ -1652,8 +1653,9 @@ def op_set_avatar(spec: dict) -> int:
     except Exception:  # noqa: BLE001
         shutil.copyfile(image, dest)
     dubber.speakers[speaker].avatar = str(dest)
+    dubber.speakers[speaker].avatar_group = ""
     dubber.save_project()
-    emit(type="avatar", speaker=speaker, avatar=str(dest))
+    emit(type="avatar", speaker=speaker, avatar=str(dest), group="")
     emit(type="done", output=str(dest))
     return 0
 
@@ -1670,21 +1672,33 @@ def op_pick_face(spec: dict) -> int:
         emit(type="error", msg=f"no such speaker: {speaker}")
         return 1
     cand_file = dubber.work / "avatars" / "candidates.json"
-    if not cand_file.is_file():
-        emit(type="error", msg="no face candidates yet — run faces first")
-        return 1
-    data = json.loads(cand_file.read_text(encoding="utf-8"))
-    options = data.get(speaker) or []
-    chosen = next((o for o in options if str(o.get("cluster")) == str(cluster)), None)
-    if chosen is None:
-        emit(type="error", msg=f"no candidate {cluster} for {speaker}")
+    group_file = dubber.work / "avatars" / "groups.json"
+    source = None
+    if cand_file.is_file():
+        data = json.loads(cand_file.read_text(encoding="utf-8"))
+        options = data.get(speaker) or []
+        chosen = next((o for o in options if str(o.get("cluster")) == str(cluster)), None)
+        if chosen is not None:
+            source = Path(chosen["avatar"])
+    # Any face group can be assigned to any speaker by hand — show its cover.
+    if source is None and group_file.is_file():
+        groups = (json.loads(group_file.read_text(encoding="utf-8")).get("groups") or [])
+        hit = next((g for g in groups if str(g.get("id")) == str(cluster)), None)
+        if hit is not None:
+            source = Path(hit["cover"])
+    if source is None or not source.is_file():
+        if not cand_file.is_file() and not group_file.is_file():
+            emit(type="error", msg="no face candidates yet — run faces first")
+        else:
+            emit(type="error", msg=f"no face group {cluster} found")
         return 1
     dest = dubber.work / "avatars" / f"{speaker}.jpg"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(chosen["avatar"], dest)
+    shutil.copyfile(source, dest)
     dubber.speakers[speaker].avatar = str(dest)
+    dubber.speakers[speaker].avatar_group = str(cluster)
     dubber.save_project()
-    emit(type="avatar", speaker=speaker, avatar=str(dest))
+    emit(type="avatar", speaker=speaker, avatar=str(dest), group=str(cluster))
     emit(type="done", output=str(dest))
     return 0
 
@@ -1711,9 +1725,93 @@ def op_merge_speakers(spec: dict) -> int:
     keep.segments = (keep.segments or 0) + (drop.segments or 0)
     if not keep.avatar and drop.avatar:
         keep.avatar = drop.avatar
+        keep.avatar_group = drop.avatar_group
     dubber.save_project()
     emit(type="speakers-merged", **{"from": src, "into": dst}, moved=moved)
     emit(type="done", output=f"{moved} line(s) moved {src} -> {dst}")
+    return 0
+
+
+def op_merge_face_groups(spec: dict) -> int:
+    """Fold one face group into another (same person, different shots)."""
+    import shutil
+
+    project = spec.get("project") or ""
+    source = str(spec.get("source") or spec.get("from") or "")
+    target = str(spec.get("target") or spec.get("into") or "")
+    if not source or not target:
+        emit(type="error", msg="source and target group are required")
+        return 1
+    if source == target:
+        emit(type="error", msg="cannot merge a face group into itself")
+        return 1
+    dubber, _data = _dubber_for(project)
+    base = dubber.work / "avatars"
+    group_file = base / "groups.json"
+    if not group_file.is_file():
+        emit(type="error", msg="no face groups yet — run faces first")
+        return 1
+    data = json.loads(group_file.read_text(encoding="utf-8"))
+    groups = data.get("groups") or []
+    src = next((g for g in groups if str(g.get("id")) == source), None)
+    dst = next((g for g in groups if str(g.get("id")) == target), None)
+    if src is None or dst is None:
+        emit(type="error", msg=f"no such face group: {source if src is None else target}")
+        return 1
+
+    dst["faces"] = int(dst.get("faces") or 0) + int(src.get("faces") or 0)
+    counts = dict(dst.get("speaker_counts") or {})
+    for key, value in (src.get("speaker_counts") or {}).items():
+        counts[key] = int(counts.get(key) or 0) + int(value or 0)
+    dst["speaker_counts"] = counts
+    dst["speakers"] = sorted(counts, key=lambda k: -int(counts[k]))
+    dst["first"] = min(float(dst.get("first") or 0), float(src.get("first") or 0))
+    dst["last"] = max(float(dst.get("last") or 0), float(src.get("last") or 0))
+    groups = [g for g in groups if str(g.get("id")) != source]
+    data["groups"] = groups
+
+    # candidates per speaker: fold the merged group's option into the target
+    cand_file = base / "candidates.json"
+    if cand_file.is_file():
+        cands = json.loads(cand_file.read_text(encoding="utf-8"))
+        totals = {str(g.get("id")): int(g.get("faces") or 0) for g in groups}
+        for speaker, options in cands.items():
+            merged: list[dict] = []
+            by_cluster: dict[str, dict] = {}
+            for opt in options or []:
+                cl = str(opt.get("cluster"))
+                if cl == source:
+                    cl = target
+                if cl in by_cluster:
+                    row = by_cluster[cl]
+                    row["faces"] = int(row.get("faces") or 0) + int(opt.get("faces") or 0)
+                    row["share"] = round(float(row.get("share") or 0.0) + float(opt.get("share") or 0.0), 2)
+                    continue
+                row = dict(opt)
+                row["cluster"] = cl
+                row["group"] = cl
+                row["group_faces"] = totals.get(cl, int(row.get("faces") or 0))
+                by_cluster[cl] = row
+                merged.append(row)
+            merged.sort(key=lambda o: -int(o.get("faces") or 0))
+            cands[speaker] = merged
+        cand_file.write_text(json.dumps(cands, indent=1), encoding="utf-8")
+
+    # speakers whose avatar came from the absorbed group follow the target's face
+    cover = Path(str(dst.get("cover") or ""))
+    for key, sp in dubber.speakers.items():
+        if str(getattr(sp, "avatar_group", "")) == source:
+            if cover.is_file():
+                dest = base / f"{key}.jpg"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(cover, dest)
+                sp.avatar = str(dest)
+            sp.avatar_group = target
+
+    group_file.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    dubber.save_project()
+    emit(type="groups-merged", source=source, target=target)
+    emit(type="done", output=f"merged face group {source} into {target}")
     return 0
 
 
@@ -1735,6 +1833,7 @@ OPS = {
     "set_avatar": op_set_avatar,
     "pick_face": op_pick_face,
     "merge_speakers": op_merge_speakers,
+    "merge_face_groups": op_merge_face_groups,
     "stage": op_stage,
     "set_timing": op_set_timing,
     "new_project": op_new_project,

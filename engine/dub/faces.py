@@ -11,6 +11,7 @@ face keeps talking when speaker S3 talks", so the editor can see who S3 is.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -277,11 +278,72 @@ def speaker_avatars(
     from sklearn.cluster import AgglomerativeClustering
 
     emb = np.stack([f["emb"] for f in faces])
-    labels = AgglomerativeClustering(
-        n_clusters=None, distance_threshold=0.45, metric="cosine", linkage="average"
+    group_threshold = float(os.environ.get("AUDIO8_FACE_GROUP_THRESHOLD", "0.6"))
+    raw_labels = AgglomerativeClustering(
+        n_clusters=None, distance_threshold=group_threshold, metric="cosine", linkage="average"
     ).fit_predict(emb)
+    # stable, human-readable group ids (G1 = the group seen most often)
+    raw_counts = np.bincount(raw_labels)
+    raw_order = sorted(range(len(raw_counts)), key=lambda l: -int(raw_counts[l]))
+    gid_for = {int(raw): f"G{i + 1}" for i, raw in enumerate(raw_order)}
+    group_ids = [gid_for[int(l)] for l in raw_labels]
 
-    # Per speaker: the face cluster that appears in that speaker's own lines.
+    # Save every group: cover, contact sheet, members and which speakers
+    # showed it. If two speaker ids land in one group they look like the same
+    # character — that is the signal the editor needs before merging.
+    groups_dir = out_dir / "groups"
+    if groups_dir.exists():
+        import shutil
+
+        shutil.rmtree(groups_dir)
+    groups_dir.mkdir(parents=True, exist_ok=True)
+    group_list: list[dict] = []
+    for raw in raw_order:
+        gid = gid_for[int(raw)]
+        idxs = [i for i in range(len(faces)) if int(raw_labels[i]) == raw]
+        by = {}
+        for i in idxs:
+            by[faces[i]["speaker"]] = by.get(faces[i]["speaker"], 0) + 1
+        speakers = sorted(by.items(), key=lambda kv: -kv[1])
+        cover_idx = max(idxs, key=lambda i: faces[i]["area"])
+        cover_path = groups_dir / f"{gid}.jpg"
+        cv2.imwrite(str(cover_path), cv2.resize(faces[cover_idx]["crop"], (160, 160)))
+        members = sorted(idxs, key=lambda i: -faces[i]["area"])
+        gdir = groups_dir / gid
+        gdir.mkdir(exist_ok=True)
+        thumbs = []
+        for n, i in enumerate(members[:18]):
+            th = cv2.resize(faces[i]["crop"], (112, 112))
+            cv2.imwrite(str(gdir / f"{n:02d}_t{int(faces[i]['t'])}.jpg"), th)
+            thumbs.append(th)
+        if thumbs:
+            cols = 6
+            rows = (len(thumbs) + cols - 1) // cols
+            sheet = np.full((rows * 118, cols * 118, 3), 20, np.uint8)
+            for n, th in enumerate(thumbs):
+                r, c = divmod(n, cols)
+                sheet[r * 118 + 3:r * 118 + 115, c * 118 + 3:c * 118 + 115] = th
+            cv2.imwrite(str(groups_dir / f"{gid}_sheet.png"), sheet)
+        group_list.append({
+            "id": gid,
+            "faces": len(idxs),
+            "speakers": [k for k, _ in speakers],
+            "speaker_counts": {k: n for k, n in speakers},
+            "cover": str(cover_path),
+            "sheet": str(groups_dir / f"{gid}_sheet.png"),
+            "first": min(faces[i]["t"] for i in idxs),
+            "last": max(faces[i]["t"] for i in idxs),
+            "at": faces[cover_idx]["t"],
+        })
+
+    import json as _json
+
+    (out_dir / "groups.json").write_text(
+        _json.dumps({"threshold": group_threshold, "groups": group_list}, indent=1, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    # Per speaker: the face group that appears in that speaker's own lines.
     # Every candidate is saved as well — anime faces drift between shots, so the
     # editor can pick the right one by eye instead of trusting the top guess.
     results: dict[str, dict] = {}
@@ -289,14 +351,15 @@ def speaker_avatars(
     cand_dir.mkdir(parents=True, exist_ok=True)
     for old in cand_dir.glob("*.jpg"):
         old.unlink(missing_ok=True)
+    total_by_group = {g["id"]: g["faces"] for g in group_list}
     candidates: dict[str, list[dict]] = {}
     for speaker in by_speaker:
         mine = [i for i, f in enumerate(faces) if f["speaker"] == speaker]
         if not mine:
             continue
-        counts: dict[int, list[int]] = {}
+        counts: dict[str, list[int]] = {}
         for i in mine:
-            counts.setdefault(int(labels[i]), []).append(i)
+            counts.setdefault(group_ids[i], []).append(i)
         ranked = sorted(counts.items(), key=lambda kv: -len(kv[1]))
         options = []
         for label, idxs in ranked:
@@ -305,7 +368,9 @@ def speaker_avatars(
             cv2.imwrite(str(path), cv2.resize(faces[best]["crop"], (160, 160)))
             options.append({
                 "cluster": label,
+                "group": label,
                 "faces": len(idxs),
+                "group_faces": total_by_group.get(label, len(idxs)),
                 "share": round(len(idxs) / len(mine), 2),
                 "avatar": str(path),
                 "at": faces[best]["t"],
@@ -324,11 +389,10 @@ def speaker_avatars(
             "faces": len(idxs),
             "share": round(share, 2),
             "cluster": label,
+            "group": label,
             "confidence": round(share, 2),
             "at": faces[best]["t"],
         }
-
-    import json as _json
 
     (out_dir / "candidates.json").write_text(_json.dumps(candidates, indent=1),
                                              encoding="utf-8")

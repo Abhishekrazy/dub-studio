@@ -1,6 +1,6 @@
 [package]
 name = "audio8-dub-app"
-version = "0.3.26"
+version = "0.3.27"
 edition = "2024"
 description = "Dub Studio — pure native Rust dubbing workbench"
 build = "build.rs"
@@ -8,10 +8,10 @@ build = "build.rs"
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "accesskit", "clipboard", "links", "system_fonts", "wgpu", "glow", "persistence"] }
 egui = "0.37"
-egui_extras = { version = "0.37", features = ["image"] }
+egui_extras = { version = "0.37", features = ["image", "file"] }
 rodio = "0.20"
 rfd = "0.18"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

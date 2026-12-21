@@ -139,6 +139,8 @@ pub struct DubStudioApp {
     selected_speaker: String,
     spk_search: String,
     spk_merge_into: String,
+    grp_merge_from: String,
+    grp_merge_into: String,
     spk_filter_lines: bool,
     show_add_spk: bool,
     new_spk_name: String,
@@ -257,6 +259,8 @@ impl DubStudioApp {
             selected_speaker: String::new(),
             spk_search: String::new(),
             spk_merge_into: String::new(),
+            grp_merge_from: String::new(),
+            grp_merge_into: String::new(),
             spk_filter_lines: false,
             show_add_spk: false,
             new_spk_name: String::new(),
@@ -722,7 +726,13 @@ impl DubStudioApp {
                     v.get("speaker").and_then(|x| x.as_str()),
                     v.get("avatar").and_then(|x| x.as_str()),
                 ) {
-                    self.speakers_info.entry(spk.to_owned()).or_default().avatar = av.to_owned();
+                    let info = self.speakers_info.entry(spk.to_owned()).or_default();
+                    info.avatar = av.to_owned();
+                    info.avatar_group = v
+                        .get("group")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_owned();
                 }
             }
             "avatars" => {
@@ -732,10 +742,24 @@ impl DubStudioApp {
                             it.get("speaker").and_then(|x| x.as_str()),
                             it.get("avatar").and_then(|x| x.as_str()),
                         ) {
-                            self.speakers_info.entry(spk.to_owned()).or_default().avatar =
-                                av.to_owned();
+                            let info = self.speakers_info.entry(spk.to_owned()).or_default();
+                            info.avatar = av.to_owned();
+                            info.avatar_group = it
+                                .get("group")
+                                .or_else(|| it.get("cluster"))
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_owned();
                         }
                     }
+                }
+            }
+            "groups-merged" => {
+                if !self.project.is_empty() {
+                    self.run_op(
+                        json!({ "op": "script", "project": self.project.clone() }),
+                        ctx,
+                    );
                 }
             }
             "project-deleted" => {
@@ -2664,7 +2688,7 @@ impl DubStudioApp {
                 .unwrap_or_default();
             if !avatar.is_empty() && std::path::Path::new(&avatar).is_file() {
                 ui.add(
-                    egui::Image::new(format!("file://{}", avatar.replace('\\', "/")))
+                    egui::Image::new(format!("file:///{}", avatar.replace('\\', "/")))
                         .fit_to_exact_size(egui::vec2(34.0, 34.0)),
                 );
             }
@@ -2795,7 +2819,7 @@ impl DubStudioApp {
                         if !std::path::Path::new(path).is_file() {
                             continue;
                         }
-                        let img = egui::Image::new(format!("file://{}", path.replace('\\', "/")))
+                        let img = egui::Image::new(format!("file:///{}", path.replace('\\', "/")))
                             .fit_to_exact_size(egui::vec2(34.0, 34.0))
                             .sense(egui::Sense::click());
                         if ui.add(img).on_hover_text(tip.clone()).clicked() {
@@ -2835,6 +2859,184 @@ impl DubStudioApp {
                         );
                     }
                 });
+            }
+        }
+
+        // FACE GROUPS — every face cluster in the episode, with the speaker ids
+        // it showed up in. If several speakers share one group, they look like
+        // the same character (a split diarization), so the editor can merge them.
+        if !self.project.is_empty() {
+            let groups_file = root()
+                .join("dub_output")
+                .join(&self.project)
+                .join("avatars")
+                .join("groups.json");
+            if let Ok(txt) = std::fs::read_to_string(&groups_file) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    let groups = v
+                        .get("groups")
+                        .and_then(|g| g.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if !groups.is_empty() {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("FACE GROUPS").small().strong().color(t.muted));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} group(s) — same face = same speaker",
+                                    groups.len()
+                                ))
+                                .small()
+                                .color(t.muted),
+                            );
+                        });
+                        let spk_name = speaker_label(&self.selected_speaker, &self.speakers_info);
+                        let mut clicked_group: Option<String> = None;
+                        egui::ScrollArea::horizontal()
+                            .id_salt("s3_face_groups")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for g in &groups {
+                                        let gid = g
+                                            .get("id")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("")
+                                            .to_owned();
+                                        let cover = g
+                                            .get("cover")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("")
+                                            .to_owned();
+                                        if gid.is_empty()
+                                            || !std::path::Path::new(&cover).is_file()
+                                        {
+                                            continue;
+                                        }
+                                        let faces = g
+                                            .get("faces")
+                                            .and_then(|x| x.as_u64())
+                                            .unwrap_or(0);
+                                        let tags = g
+                                            .get("speaker_counts")
+                                            .and_then(|x| x.as_object())
+                                            .map(|o| {
+                                                o.iter()
+                                                    .map(|(k, v)| {
+                                                        format!(
+                                                            "{}×{}",
+                                                            k,
+                                                            v.as_u64().unwrap_or(0)
+                                                        )
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                                    .join("  ")
+                                            })
+                                            .unwrap_or_default();
+                                        let frame = egui::Frame::NONE
+                                            .fill(t.chip)
+                                            .stroke(Stroke::new(1.0, t.line))
+                                            .inner_margin(Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(148.0);
+                                                ui.horizontal(|ui| {
+                                                    let img = egui::Image::new(format!(
+                                                        "file:///{}",
+                                                        cover.replace('\\', "/")
+                                                    ))
+                                                    .fit_to_exact_size(egui::vec2(46.0, 46.0))
+                                                    .sense(egui::Sense::click());
+                                                    let r = ui
+                                                        .add(img)
+                                                        .on_hover_text(format!(
+                                                            "Use this face for {}",
+                                                            spk_name
+                                                        ));
+                                                    ui.vertical(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{} · {} faces",
+                                                                gid, faces
+                                                            ))
+                                                            .small()
+                                                            .strong(),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(tags.as_str())
+                                                                .small()
+                                                                .color(t.muted),
+                                                        );
+                                                    });
+                                                    r
+                                                })
+                                                .inner
+                                            });
+                                        if frame.inner.clicked() {
+                                            clicked_group = Some(gid);
+                                        }
+                                    }
+                                });
+                            });
+                        if let Some(gid) = clicked_group {
+                            if !self.selected_speaker.is_empty() {
+                                self.run_op(
+                                    json!({ "op": "pick_face", "project": self.project.clone(),
+                                            "speaker": self.selected_speaker.clone(),
+                                            "cluster": gid }),
+                                    ctx,
+                                );
+                            }
+                        }
+                        // Same person split into two groups? Fold one into the other.
+                        let ids: Vec<String> = groups
+                            .iter()
+                            .filter_map(|g| g.get("id").and_then(|x| x.as_str()).map(str::to_owned))
+                            .collect();
+                        if ids.len() > 1 {
+                            if self.grp_merge_from.is_empty() || !ids.contains(&self.grp_merge_from) {
+                                self.grp_merge_from = ids[0].clone();
+                            }
+                            if self.grp_merge_into.is_empty()
+                                || !ids.contains(&self.grp_merge_into)
+                                || self.grp_merge_into == self.grp_merge_from
+                            {
+                                if let Some(other) = ids.iter().find(|x| **x != self.grp_merge_from) {
+                                    self.grp_merge_into = other.clone();
+                                }
+                            }
+                            let from_lbl = self.grp_merge_from.clone();
+                            let into_lbl = self.grp_merge_into.clone();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("MERGE FACE GROUPS").small().color(t.muted));
+                                bounded_combo(ui, "s3_grp_from", 72.0, &from_lbl, |ui| {
+                                    for id in &ids {
+                                        ui.selectable_value(&mut self.grp_merge_from, id.clone(), id);
+                                    }
+                                });
+                                ui.label(RichText::new("into").small().color(t.muted));
+                                bounded_combo(ui, "s3_grp_into", 72.0, &into_lbl, |ui| {
+                                    for id in &ids {
+                                        if *id != self.grp_merge_from {
+                                            ui.selectable_value(&mut self.grp_merge_into, id.clone(), id);
+                                        }
+                                    }
+                                });
+                                if ui
+                                    .button(format!("Merge {} into {}", self.grp_merge_from, self.grp_merge_into))
+                                    .clicked()
+                                {
+                                    self.run_op(
+                                        json!({ "op": "merge_face_groups", "project": self.project.clone(),
+                                                "source": self.grp_merge_from.clone(),
+                                                "target": self.grp_merge_into.clone() }),
+                                        ctx,
+                                    );
+                                }
+                            });
+                        }
+                    }
+                }
             }
         }
 

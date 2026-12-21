@@ -212,6 +212,29 @@ and *Hinglish* work unchanged (with Hy-MT3 the everyday word-swap is skipped,
 because the model already writes natural Hindi and patching it word by word only
 makes it more literal).
 
+### Speaker faces and face groups
+
+Stage 3 can give every speaker a face, decoded only inside that speaker's own
+lines (no full-video scan):
+
+- **Find Faces** samples up to 16 lines x 5 frames per speaker, detects faces
+  (anime LBP cascade, SCRFD fallback) and embeds them with ArcFace.
+- Faces are clustered into **Face Groups** `G1…Gn` (largest first). Each group
+  has a cover, a contact sheet and its speaker tags — e.g. `S2×5 S6×3` means
+  both speakers showed the same face.
+- Click a group card to assign its face to the selected speaker, or pick from
+  that speaker's candidates.
+- **Merge Face Groups** folds one group into another when anime art or expression
+  split the same person; speakers whose avatar came from the absorbed group
+  switch to the target's cover. **Merge speakers** still folds speaker ids.
+- Manual controls: **Capture at preview** (face on screen at the inspector
+  START), **Face from file…**, and **Use saved voice's face**.
+- The clustering threshold defaults to `0.6` cosine distance and can be overridden
+  with `AUDIO8_FACE_GROUP_THRESHOLD` (0.45 is tight, 0.75 over-merges).
+
+Output lives in `<project>/avatars/`: `S*.jpg`, `candidates.json`,
+`groups.json`, `groups/G*.jpg`, `groups/G*_sheet.png`, `groups/G*/`.
+
 ### Timing and lip sync
 
 The Hindi line must start **and end** with the Japanese line, otherwise the mouth keeps flapping after

@@ -186,6 +186,7 @@ class SpeakerInfo:
     gender: str = ""                                    # female / male, measured from pitch
     f0: float = 0.0
     avatar: str = ""                                    # path to the speaker's face crop
+    avatar_group: str = ""                              # face group ("G2") the avatar came from
 
 
 NON_SPEECH = ("[", "(", "♪", "…")
@@ -741,10 +742,15 @@ class Dubber:
         except Exception as exc:  # noqa: BLE001
             self.log(f"face pass skipped ({type(exc).__name__}: {exc})")
             return {}
-        for key, info in found.items():
-            sp = self.speakers.get(key)
-            if sp is not None:
+        for key, sp in self.speakers.items():
+            info = found.get(key)
+            if info is not None:
                 sp.avatar = info.get("avatar") or ""
+                sp.avatar_group = str(info.get("group") or info.get("cluster") or "")
+            elif sp.avatar_group or (sp.avatar and not Path(sp.avatar).is_file()):
+                # an avatar from an earlier auto pass that no longer exists
+                sp.avatar = ""
+                sp.avatar_group = ""
         self.log(f"avatar: matched faces for {len(found)}/{len(self.speakers)} speakers")
         return found
 
