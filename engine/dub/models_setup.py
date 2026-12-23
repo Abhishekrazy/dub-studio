@@ -31,6 +31,7 @@ MODELS: list[tuple[str, str, float, bool]] = [
      "tencent/Hy-MT3-30B-A3B", 60.0, False),
     ("XTTS-v2 (alternative voice engine)", "tts-hub/XTTS-v2", 1.88, False),
     ("Vocos vocoder (used by XTTS)", "charactr/vocos-mel-24khz", 0.05, False),
+    ("VoxCPM2 2B (48 kHz Hindi clone, optional)", "openbmb/VoxCPM2", 5.0, False),
     ("pyannote segmentation 3.0", "pyannote/segmentation-3.0", 0.01, False),
     ("pyannote diarization 3.1 (config)", "pyannote/speaker-diarization-3.1", 0.01, False),
 ]
@@ -46,8 +47,15 @@ def cache_dir() -> Path:
     return base / "hub"
 
 
+def _repo_cache_dir(repo_id: str) -> Path:
+    """VoxCPM2 runs in its own env and keeps its cache in <root>/voxcpm-cache."""
+    if repo_id == "openbmb/VoxCPM2":
+        return ROOT / "voxcpm-cache" / "hub"
+    return cache_dir()
+
+
 def _repo_folder(repo_id: str) -> Path:
-    return cache_dir() / ("models--" + repo_id.replace("/", "--"))
+    return _repo_cache_dir(repo_id) / ("models--" + repo_id.replace("/", "--"))
 
 
 # some weights are unpacked beside the app instead of the HF cache
@@ -130,10 +138,10 @@ def download(progress=None, repos: list[str] | None = None) -> list[str]:
         if progress:
             progress(f"[{n}/{len(todo)}] {row['label']}  (~{row['estimate_gb']:.2f} GB)")
         try:
-            snapshot_download(repo_id=row["repo"], cache_dir=str(cache_dir()),
+            snapshot_download(repo_id=row["repo"], cache_dir=str(_repo_cache_dir(row["repo"])),
                               resume_download=True, max_workers=4)
         except TypeError:            # older huggingface_hub without resume_download
-            snapshot_download(repo_id=row["repo"], cache_dir=str(cache_dir()))
+            snapshot_download(repo_id=row["repo"], cache_dir=str(_repo_cache_dir(row["repo"])))
         done.append(row["repo"])
         if progress:
             progress(f"    done: {row['label']}")

@@ -103,7 +103,8 @@ class Settings:
         self.final_loudnorm = False  # loudnorm would re-raise everything above the source
         # voice matching
         self.skip_quiet_lines = True    # do not dub signs/titles/silence
-        self.voice_engine = "xtts"       # audio8 | xtts (XTTS = better clone)
+        # audio8 | xtts | voxcpm (VoxCPM2, 48 kHz clone, opt-in until benchmarked).
+        self.voice_engine = os.environ.get("AUDIO8_VOICE_ENGINE") or "xtts"
         self.reuse_clips = True         # keep synthesised lines between renders
         self.fit_by_rewording = True   # shorten the Hindi instead of speeding it up
         self.hindi_style = "everyday"   # standard | everyday | hinglish

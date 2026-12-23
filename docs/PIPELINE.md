@@ -212,6 +212,49 @@ and *Hinglish* work unchanged (with Hy-MT3 the everyday word-swap is skipped,
 because the model already writes natural Hindi and patching it word by word only
 makes it more literal).
 
+### Voice engines (Hindi cloning)
+
+| `voice_engine` | Engine | Notes |
+|---|---|---|
+| `voxcpm` | **VoxCPM2 2B** (OpenBMB, 2026) | **Optional, opt-in.** Apache-2.0, 30 languages incl. Hindi, 48 kHz output, short-clip zero-shot cloning. ~50 s load, ~5.1 GB VRAM (5.7 GB peak measured). Not yet A/B-benchmarked against XTTS; keep XTTS unless you want to try it. |
+| `xtts` | XTTS-v2 | older 24 kHz engine; kept as fallback |
+| `audio8` | Audio8-TTS 0.6B | original local voice engine |
+
+VoxCPM2 runs in its own environment so its newer deps do not touch the main
+engine env:
+
+```powershell
+python -m venv .venv-voxcpm
+.venv-voxcpm\Scripts\python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+.venv-voxcpm\Scripts\python -m pip install voxcpm==2.0.3
+```
+
+Its weights live in `<root>/voxcpm-cache/hub` (not `hf-cache`). `dub/voxcpm_server.py`
+is a localhost HTTP bridge (.venv-voxcpm cannot import the main env); `dub/tts_voxcpm.py`
+speaks to it at `127.0.0.1:7872`. Pick **VoxCPM2 (48 kHz Clone, optional)** in
+Settings → Voice Engine, or set `"voice_engine": "voxcpm"` in a project. **XTTS-v2
+remains the default**; `AUDIO8_VOICE_ENGINE=voxcpm` opts in globally. Needs a free
+~8 GB RAM and ~6 GB VRAM when the bridge loads (other GPU apps holding memory make
+it exit — the error and `voxcpm-cache/bridge.log` say so).
+
+It uses **reference-only cloning** (`reference_wav_path`). VoxCPM2's prompt/continuation
+mode with a Japanese reference transcript + Hindi target looped in testing, so it is
+not exposed. The bad-case retry loop is disabled (`retry_badcase=False`). VoxCPM2 has
+no per-call speed argument — the pipeline's existing atempo fitting handles timing
+exactly as with XTTS. A reference clip is required per speaker.
+
+Verification status: direct synthesis loaded in ~51 s (5.7 GB peak VRAM), produced
+48 kHz audio, and reference-only short lines were 2.5–2.9 s (plausible duration).
+Intelligibility (ASR transcript) and speaker similarity vs XTTS were **not** measured,
+and an end-to-end bridge run under live GPU contention was not completed. Treat it
+as experimental until you A/B it on your own speakers.
+
+Other candidates checked: Qwen3-TTS 0.6B Base lists no Hindi; ZONOS3-Mini (Nov 2026)
+is interesting but documents installing Transformers from source; IndicF5 is
+Indic-focused and older; Chatterbox Multilingual is older. VoxCPM2 was chosen for
+installation because it covers Hindi and installs from PyPI — not because it was
+proven better here.
+
 ### Speaker faces and face groups
 
 Stage 3 can give every speaker a face, decoded only inside that speaker's own

@@ -1,0 +1,6 @@
+# VoxCPM2 voice engine — install into its own env, never the main .venv:
+#   python -m venv .venv-voxcpm
+#   .venv-voxcpm\Scripts\python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+#   .venv-voxcpm\Scripts\python -m pip install -r rust-app\engine\requirements-voxcpm.txt
+# Then pick "VoxCPM2 (48 kHz Clone)" in Settings -> Voice Engine.
+voxcpm==2.0.3

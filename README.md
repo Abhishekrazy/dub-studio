@@ -35,7 +35,7 @@ rust-app/                 <- this repo
 | 4 | Who speaks when | WavLM speaker embeddings + clustering |
 | 5 | Reference clip per character | re-transcribed best clip |
 | 6 | Translate → Hindi | **Hy-MT3**, NLLB-200, or IndicTrans2 (see [docs/PIPELINE.md](docs/PIPELINE.md#translators)) |
-| 7 | Hindi speech | Audio8-TTS 0.6B zero-shot cloning, or XTTS-v2 |
+| 7 | Hindi speech | **VoxCPM2 2B** (optional, 48 kHz), Audio8-TTS 0.6B, or XTTS-v2 (default) — zero-shot cloning from the speaker's reference |
 | 8 | Fit + mix | pitch-preserving time stretch, then mix over the Demucs bed |
 | 9 | Mux | ffmpeg — new audio track over the untouched video |
 
@@ -88,17 +88,42 @@ cargo run --release
 
 `engine.py` speaks JSON lines on stdout: `{"type": "stage" | "line" | "done" | "error", ...}`.
 
+## MCP server
+
+`engine/mcp_server.py` exposes Dub Studio to any MCP client (Claude Desktop,
+Cursor, DSH) over stdio — inspect projects, run stages, re-translate, edit lines,
+manage face groups and speakers. No extra packages needed.
+
+```json
+{
+  "mcpServers": {
+    "dub-studio": {
+      "command": "J:\\Audio8-TTS\\.venv\\Scripts\\python.exe",
+      "args": ["J:\\Audio8-TTS\\rust-app\\engine\\mcp_server.py"]
+    }
+  }
+}
+```
+
+See [docs/MCP.md](docs/MCP.md) for the 16 tools and examples. **Packaging note:** the
+MSI/NSIS installers currently ship only the Rust shell and need an existing engine
+folder/Python venv at the data root. The MCP server is part of that engine folder
+(`rust-app/engine` in a source/dev checkout); it is not installed by the shell-only
+installers. See [docs/AUDIT.md](docs/AUDIT.md) for the full gap list.
+
 ## Models
 
-Downloaded on demand into `<root>/hf-cache`, never into your user profile:
+Downloaded on demand into `<root>/hf-cache` (VoxCPM2 into `<root>/voxcpm-cache`),
+never into your user profile:
 
 | Model | Purpose | Size |
 |---|---|---|
+| VoxCPM2 2B | optional experimental 48 kHz Hindi clone (`.venv-voxcpm`) | 5.0 GB |
 | Audio8-TTS-Realistic-0.6b | voice engine | 2.4 GB |
 | Whisper large-v3 | speech to text | 5.8 GB |
 | WavLM base+ | speaker embeddings | 0.8 GB |
 | Hy-MT3 1.8B / NLLB-200 | translation | 3.6 / 4.6 GB |
-| XTTS-v2 + Vocos | alternative voice engine | 1.9 GB |
+| XTTS-v2 + Vocos | fallback voice engine | 1.9 GB |
 
 ## License
 

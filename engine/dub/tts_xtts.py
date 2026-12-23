@@ -119,6 +119,10 @@ def make_tts(settings, cache_dir: str | Path, **kwargs):
     engine = str(getattr(settings, "voice_engine", "audio8") or "audio8").lower()
     if engine in ("xtts", "xtts-v2", "xttsv2"):
         return XttsTTS(cache_dir)
+    if engine in ("voxcpm", "voxcpm2", "vox-cpm", "voxcpm-2"):
+        from .tts_voxcpm import VoxCPMTTS
+
+        return VoxCPMTTS(cache_dir)
     from .tts import DubTTS
 
     return DubTTS(cache_dir, **kwargs)

@@ -3974,6 +3974,7 @@ impl DubStudioApp {
                         };
                         let eng_label = match self.voice_engine.as_str() {
                             "audio8" => "Audio8-TTS",
+                            "voxcpm" => "VoxCPM2 (48 kHz Clone, optional)",
                             _ => "XTTS-v2 (Voice Clone)",
                         };
 
@@ -4005,7 +4006,7 @@ impl DubStudioApp {
                                 ui.set_width(col_w);
                                 field_label(ui, t, "VOICE ENGINE");
                                 bounded_combo(ui, "cfg_eng", col_w, eng_label, |ui| {
-                                    for (val, lbl) in [("xtts", "XTTS-v2 (Voice Clone)"), ("audio8", "Audio8-TTS")] {
+                                    for (val, lbl) in [("xtts", "XTTS-v2 (Voice Clone)"), ("voxcpm", "VoxCPM2 (48 kHz Clone, optional)"), ("audio8", "Audio8-TTS")] {
                                         if ui.selectable_value(&mut self.voice_engine, val.to_owned(), lbl).clicked() {
                                             cfg_changed = true;
                                         }
