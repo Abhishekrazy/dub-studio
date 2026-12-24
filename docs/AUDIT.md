@@ -65,12 +65,12 @@ how much each gap hurts a real episode. This is a working audit, not marketing.
 
 The monochrome native shell is fine. Fix information architecture instead:
 
-1. **Stage 3 is overloaded.** It now carries speaker search, speaker picker,
-   face capture/candidates, merge, 33 face-group cards in a horizontal strip,
-   character fields, voice source and the line table. Split "Cast & Faces" into a
-   dock/tab: two-pane cast list + selected person's faces/voice; filter face
-   groups by "appears in >1 speaker" so duplicates surface instantly. Ditch the
-   tiny horizontal scroll for a wrapping grid/modal contact sheet.
+1. **Stage 3 was overloaded — split in v0.3.30.** It now has **Cast & Lines**
+   (wrapping speaker roster with faces, merge-speakers bar, face-beside-speaker
+   line table) and **Speaker Editor & Faces** (132 px selected face, 108 px
+   candidate cards, 104 px wrapping face-group grid, fields and actions).
+   Remaining: add a "same face in >1 speaker" filter and one-click suggested
+   speaker merge; face-group tiles still need a contact-sheet zoom view.
 2. **First-run setup screen** is needed: Python env + engine pack + model sizes +
    disk space + download/resume, instead of a generic engine-not-found banner.
 3. **Waveform/timeline editor** per line (trim/stretch marks, playhead, waveform)

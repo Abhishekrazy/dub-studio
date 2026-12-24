@@ -277,7 +277,19 @@ Chatterbox Multilingual is older. VoxCPM2 covers Hindi and installs from PyPI.
 ### Speaker faces and face groups
 
 Stage 3 can give every speaker a face, decoded only inside that speaker's own
-lines (no full-video scan):
+lines (no full-video scan). The stage has two tabs so editor and face picker
+get the whole pane:
+
+- **Cast & Lines**: a wrapping **Speakers & Faces** roster shows every cast
+  member with a 40 px face thumbnail (or an `S#` placeholder when no face was
+  found) and line count. Every line in the table shows the assigned speaker's
+  face beside the speaker dropdown. A full-width **Merge Speakers** bar chooses
+  any `from` speaker and `into` target (both with face previews) and moves all
+  lines to the target id.
+- **Speaker Editor & Faces**: large selected-speaker face preview (132 px),
+  capture/file/saved-voice actions, 108 px **Pick a Face for S#** candidate
+  cards (match %), all face groups as a 104 px wrapping grid, face-group merge
+  controls, and name/gender/voice-source/actions for the selected speaker.
 
 - **Find Faces** samples up to 16 lines x 5 frames per speaker, detects faces
   (anime LBP cascade, SCRFD fallback) and embeds them with ArcFace.

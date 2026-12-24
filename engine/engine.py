@@ -718,8 +718,6 @@ def _dubber_for(project: str):
         raise FileNotFoundError(f"no such project: {project}")
     data = json.loads(path.read_text(encoding="utf-8"))
     video = data.get("video") or ""
-    if not video or not Path(video).is_file():
-        raise FileNotFoundError(f"source video is gone: {video}")
     settings = Settings()
     for key, value in (data.get("settings") or {}).items():
         if hasattr(settings, key) and value not in (None, ""):
@@ -727,7 +725,12 @@ def _dubber_for(project: str):
                 setattr(settings, key, value)
             except Exception:  # noqa: BLE001
                 pass
-    dubber = Dubber(video, settings)
+    # Resolve the work folder by PROJECT ID, not by the source video filename or
+    # its existence: source videos imported from temporary paths can disappear,
+    # while face picking, speaker merging and editor operations must still work.
+    placeholder = DUB_ROOT / project / f"{project}.mkv"
+    dubber = Dubber(placeholder, settings)
+    dubber.video = Path(video) if video else placeholder
     try:
         dubber.load_project()
     except Exception:  # noqa: BLE001

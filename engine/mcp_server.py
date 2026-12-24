@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 from dub.config import DUB_ROOT, ROOT  # noqa: E402
 
 ENGINE = HERE / "engine.py"
-SERVER_VERSION = "0.3.29"
+SERVER_VERSION = "0.3.30"
 PROTOCOL = "2024-11-05"
 SUPPORTED_PROTOCOLS = {PROTOCOL}
 

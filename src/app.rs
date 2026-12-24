@@ -146,10 +146,12 @@ pub struct DubStudioApp {
     selected_id: Option<String>,
     selected_speaker: String,
     spk_search: String,
+    spk_merge_from: String,
     spk_merge_into: String,
     grp_merge_from: String,
     grp_merge_into: String,
     spk_filter_lines: bool,
+    s3_tab: u8,
     show_add_spk: bool,
     new_spk_name: String,
     new_spk_gen: String,
@@ -266,10 +268,12 @@ impl DubStudioApp {
             selected_id: None,
             selected_speaker: String::new(),
             spk_search: String::new(),
+            spk_merge_from: String::new(),
             spk_merge_into: String::new(),
             grp_merge_from: String::new(),
             grp_merge_into: String::new(),
             spk_filter_lines: false,
+            s3_tab: 0,
             show_add_spk: false,
             new_spk_name: String::new(),
             new_spk_gen: "unknown".to_owned(),
@@ -1092,6 +1096,71 @@ fn th_label(ui: &mut Ui, w: f32, t: &Tokens, label: &str) {
 
 fn field_label(ui: &mut Ui, t: &Tokens, label: &str) {
     ui.label(bold_text(label, 10.5).color(t.faint));
+}
+
+/// First-available candidate face per speaker, used when a speaker has no avatar yet.
+fn load_candidate_faces(project: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if project.is_empty() {
+        return out;
+    }
+    let path = root()
+        .join("dub_output")
+        .join(project)
+        .join("avatars")
+        .join("candidates.json");
+    let Ok(txt) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else {
+        return out;
+    };
+    if let Some(obj) = v.as_object() {
+        for (spk, arr) in obj {
+            if let Some(list) = arr.as_array() {
+                if let Some(av) = list.iter().find_map(|o| {
+                    o.get("avatar")
+                        .and_then(|a| a.as_str())
+                        .filter(|s| std::path::Path::new(s).is_file())
+                }) {
+                    out.insert(spk.clone(), av.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn speaker_avatar_path(
+    info_map: &BTreeMap<String, SpeakerInfo>,
+    candidate_faces: &BTreeMap<String, String>,
+    code: &str,
+) -> String {
+    if let Some(info) = info_map.get(code) {
+        if !info.avatar.is_empty() && std::path::Path::new(&info.avatar).is_file() {
+            return info.avatar.clone();
+        }
+    }
+    candidate_faces.get(code).cloned().unwrap_or_default()
+}
+
+/// Square speaker portrait, or a monochrome code placeholder when no face exists.
+fn speaker_face_image(ui: &mut Ui, path: &str, code: &str, size: f32, t: &Tokens) -> egui::Response {
+    let px = size.max(16.0);
+    if !path.is_empty() && std::path::Path::new(path).is_file() {
+        return ui.add(
+            egui::Image::new(format!("file:///{}", path.replace('\\', "/")))
+                .fit_to_exact_size(Vec2::splat(px))
+                .sense(Sense::hover()),
+        );
+    }
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(px), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::ZERO, t.chip);
+    p.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+    let fsize = if code.len() >= 3 { px * 0.27 } else { px * 0.34 }.clamp(7.0, 20.0);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, code, bold_font(fsize), t.muted);
+    resp
 }
 
 fn paint_brand_mark(ui: &mut Ui, t: &Tokens) {
@@ -2687,18 +2756,12 @@ impl DubStudioApp {
     // ===================================================================== STAGE 3
     fn render_stage_3(&mut self, ui: &mut Ui, t: &Tokens, ctx: &egui::Context) {
         let spk_keys = self.all_speaker_codes();
+        let candidate_faces = load_candidate_faces(&self.project);
         ui.horizontal_wrapped(|ui| {
             // the selected speaker's face, when the face pass (or the editor) gave us one
-            let avatar = self
-                .speakers_info
-                .get(&self.selected_speaker)
-                .map(|s| s.avatar.clone())
-                .unwrap_or_default();
-            if !avatar.is_empty() && std::path::Path::new(&avatar).is_file() {
-                ui.add(
-                    egui::Image::new(format!("file:///{}", avatar.replace('\\', "/")))
-                        .fit_to_exact_size(egui::vec2(34.0, 34.0)),
-                );
+            let avatar = speaker_avatar_path(&self.speakers_info, &candidate_faces, &self.selected_speaker);
+            if !avatar.is_empty() {
+                speaker_face_image(ui, &avatar, &self.selected_speaker, 38.0, t);
             }
             ui.heading(format!("Stage 3 — Speakers, Gender & Voice Cast ({} speakers)", spk_keys.len()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2747,127 +2810,347 @@ impl DubStudioApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if toggle_btn(ui, t, self.show_add_spk, if self.show_add_spk { "Close" } else { "+ New Speaker" }).clicked() {
                     self.show_add_spk = !self.show_add_spk;
+                    if self.show_add_spk {
+                        self.s3_tab = 1;
+                    }
                 }
             });
         });
 
-        // Speaker face: capture the frame on screen, reuse a saved speaker, or pick a file.
+        // Stage 3 has two views so the face picker/editor gets the whole pane.
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if toggle_btn(ui, t, self.s3_tab == 0, "Cast & Lines").clicked() {
+                self.s3_tab = 0;
+            }
+            if toggle_btn(ui, t, self.s3_tab == 1, "Speaker Editor & Faces").clicked() {
+                self.s3_tab = 1;
+            }
+            let hint = if self.s3_tab == 0 {
+                "Roster of every speaker, then assigned speakers per line"
+            } else {
+                "Large face picker, voice source and speaker settings"
+            };
+            ui.label(RichText::new(hint).small().color(t.muted));
+        });
+
+        // Visible cast roster: every speaker with their face. Click a face card to select/edit.
+        let roster_clicked = egui::Frame::NONE
+            .fill(t.panel)
+            .stroke(Stroke::new(1.0, t.line))
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                let rw = (ui.available_width() - 2.0).max(280.0);
+                ui.set_width(rw);
+                let mut clicked: Option<String> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(bold_text("SPEAKERS & FACES", 12.5).color(t.ink));
+                    let sub = if q.is_empty() {
+                        format!("{} cast member(s) · click a face card to select", spk_keys.len())
+                    } else {
+                        format!("{} of {} shown · click a face card to select", active_list.len(), spk_keys.len())
+                    };
+                    ui.label(RichText::new(sub).small().color(t.muted));
+                });
+                ui.add_space(4.0);
+                if active_list.is_empty() {
+                    ui.label(RichText::new("No speakers yet — run 1. Detect Speakers, then 3. Find Faces.").small().color(t.muted));
+                }
+                // Explicit rows: every cast member must be visible, not clipped off-screen.
+                let per_row = (((rw - 4.0 + 8.0) / (156.0 + 8.0)).floor() as usize).max(1);
+                for chunk in active_list.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for s in chunk {
+                            let info = self.speakers_info.get(s);
+                            let sel = *s == self.selected_speaker;
+                            let face = speaker_avatar_path(&self.speakers_info, &candidate_faces, s);
+                            let cnt = self.lines.iter().filter(|l| l.speaker == *s).count();
+                            let cnt = if cnt > 0 { cnt } else { info.map(|i| i.segments).unwrap_or(0) };
+                            let base = match info {
+                                Some(i) if !i.name.trim().is_empty() => format!("{} · {}", i.name.trim(), s),
+                                _ => s.clone(),
+                            };
+                            let gender = info.map(|i| i.gender.as_str()).unwrap_or("");
+                            let meta = if gender.is_empty() || gender == "unknown" {
+                                format!("{cnt} lines")
+                            } else {
+                                format!("{cnt} lines · {gender}")
+                            };
+                            let card = egui::Frame::NONE
+                                .fill(if sel { t.chip } else { t.panel })
+                                .stroke(Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { t.line_strong } else { t.line }))
+                                .inner_margin(Margin::symmetric(7, 6))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(142.0);
+                                    ui.set_max_width(142.0);
+                                    ui.horizontal(|ui| {
+                                        speaker_face_image(ui, &face, s, 40.0, t);
+                                        ui.vertical(|ui| {
+                                            ui.add(egui::Label::new(bold_text(&base, 12.0).color(t.ink)).truncate());
+                                            ui.label(RichText::new(&meta).small().color(t.muted));
+                                        });
+                                    });
+                                });
+                            let resp = ui
+                                .interact(card.response.rect, ui.scope_id().with(("s3_roster_card", s)), Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                clicked = Some(s.clone());
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+                clicked
+            })
+            .inner;
+        if let Some(s) = roster_clicked {
+            // Selecting a card for viewing/editing must not silently retarget a merge.
+            self.selected_speaker = s;
+        }
+
+        // Prominent speaker merge: choose any source and target by name/code.
+        if spk_keys.len() > 1 {
+            let cur_sel = self.selected_speaker.clone();
+            if self.spk_merge_from.is_empty() || !spk_keys.contains(&self.spk_merge_from) {
+                self.spk_merge_from = if !cur_sel.is_empty() && spk_keys.contains(&cur_sel) {
+                    cur_sel
+                } else {
+                    spk_keys[0].clone()
+                };
+            }
+            let mut merge_req: Option<(String, String)> = None;
+            egui::Frame::NONE
+                .fill(t.chip)
+                .stroke(Stroke::new(1.0, t.line))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    let mw = (ui.available_width() - 2.0).max(280.0);
+                    ui.set_width(mw);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(bold_text("MERGE SPEAKERS", 12.0).color(t.ink));
+                        ui.label(RichText::new("Same person split into two IDs? Move every line into the target ID.").small().color(t.muted));
+                    });
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let from = self.spk_merge_from.clone();
+                        let from_face = speaker_avatar_path(&self.speakers_info, &candidate_faces, &from);
+                        speaker_face_image(ui, &from_face, &from, 26.0, t);
+                        let from_lbl = speaker_label(&from, &self.speakers_info);
+                        bounded_combo(ui, "s3_merge_from", 190.0, &from_lbl, |ui| {
+                            for o in &spk_keys {
+                                ui.selectable_value(
+                                    &mut self.spk_merge_from,
+                                    o.clone(),
+                                    speaker_label(o, &self.speakers_info),
+                                );
+                            }
+                        });
+                        if self.spk_merge_into == self.spk_merge_from
+                            || self.spk_merge_into.is_empty()
+                            || !spk_keys.contains(&self.spk_merge_into)
+                        {
+                            if let Some(alt) = spk_keys.iter().find(|x| **x != self.spk_merge_from) {
+                                self.spk_merge_into = alt.clone();
+                            }
+                        }
+                        ui.label(RichText::new("into").small().color(t.muted));
+                        let into = self.spk_merge_into.clone();
+                        let into_face = speaker_avatar_path(&self.speakers_info, &candidate_faces, &into);
+                        speaker_face_image(ui, &into_face, &into, 26.0, t);
+                        let into_lbl = speaker_label(&into, &self.speakers_info);
+                        bounded_combo(ui, "s3_merge_into", 190.0, &into_lbl, |ui| {
+                            for o in &spk_keys {
+                                if *o != self.spk_merge_from {
+                                    ui.selectable_value(
+                                        &mut self.spk_merge_into,
+                                        o.clone(),
+                                        speaker_label(o, &self.speakers_info),
+                                    );
+                                }
+                            }
+                        });
+                        let f = self.spk_merge_from.clone();
+                        let i = self.spk_merge_into.clone();
+                        if f != i && ui.button(format!("Merge {f} into {i}")).clicked() {
+                            merge_req = Some((f, i));
+                        }
+                    });
+                });
+            if let Some((from, into)) = merge_req {
+                self.selected_speaker = into.clone();
+                self.spk_merge_from = into.clone();
+                self.run_op(
+                    json!({ "op": "merge_speakers", "project": self.project.clone(),
+                            "from": from, "into": into }),
+                    ctx,
+                );
+            }
+        }
+
+        let k = self.selected_speaker.clone();
+
+        // Everything below through the editor is the dedicated Speaker Editor tab.
+        if self.s3_tab == 1 {
+        egui::ScrollArea::vertical()
+            .id_salt("s3_speaker_editor_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+        // Large selected-speaker face + face actions.
         if !self.selected_speaker.is_empty() && !self.project.is_empty() {
             let spk = self.selected_speaker.clone();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("SPEAKER FACE").small().color(t.muted));
-                if ui.button("Capture at preview").clicked() {
-                    let tsec = if self.insp_start > 0.0 { self.insp_start } else { 0.0 };
-                    self.run_op(
-                        json!({ "op": "capture_face", "project": self.project.clone(),
-                                "speaker": spk.clone(), "time": tsec }),
-                        ctx,
-                    );
-                }
-                if ui.button("Face from file...").clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
-                        .pick_file()
-                    {
-                        self.run_op(
-                            json!({ "op": "set_avatar", "project": self.project.clone(),
-                                    "speaker": spk.clone(), "image": p.display().to_string() }),
-                            ctx,
-                        );
-                    }
-                }
-                if ui.button("Use saved voice's face").clicked() {                    let saved = self
-                        .speakers_info
-                        .get(&spk)
-                        .map(|s| s.voice_profile.clone())
-                        .unwrap_or_default();
-                    if !saved.is_empty() {
-                        let stem = std::path::Path::new(&saved)
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        let cand = root().join("voices").join(format!("{stem}.jpg"));
-                        if cand.is_file() {
-                            self.run_op(
-                                json!({ "op": "set_avatar", "project": self.project.clone(),
-                                        "speaker": spk.clone(),
-                                        "image": cand.display().to_string() }),
-                                ctx,
-                            );
-                        }
-                    }
-                }
-            });
+            let spk_avatar = speaker_avatar_path(&self.speakers_info, &candidate_faces, &spk);
+            let spk_lines = self.lines.iter().filter(|l| l.speaker == spk).count();
+            egui::Frame::NONE
+                .fill(t.panel)
+                .stroke(Stroke::new(1.0, t.line))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 2.0).max(280.0));
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            field_label(ui, t, "SELECTED SPEAKER FACE");
+                            speaker_face_image(ui, &spk_avatar, &spk, 132.0, t);
+                            ui.label(RichText::new(format!("{spk} · {spk_lines} lines")).small().color(t.muted));
+                        });
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.label(bold_text("FACE ACTIONS", 12.0).color(t.ink));
+                            ui.label(RichText::new("Use a clean, front-facing frame. Pick a larger candidate or any face group below.").small().color(t.muted));
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Capture at preview").clicked() {
+                                    let tsec = if self.insp_start > 0.0 { self.insp_start } else { 0.0 };
+                                    self.run_op(
+                                        json!({ "op": "capture_face", "project": self.project.clone(),
+                                                "speaker": spk.clone(), "time": tsec }),
+                                        ctx,
+                                    );
+                                }
+                                if ui.button("Face from file...").clicked() {
+                                    if let Some(p) = rfd::FileDialog::new()
+                                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
+                                        .pick_file()
+                                    {
+                                        self.run_op(
+                                            json!({ "op": "set_avatar", "project": self.project.clone(),
+                                                    "speaker": spk.clone(), "image": p.display().to_string() }),
+                                            ctx,
+                                        );
+                                    }
+                                }
+                                if ui.button("Use saved voice's face").clicked() {
+                                    let saved = self
+                                        .speakers_info
+                                        .get(&spk)
+                                        .map(|s| s.voice_profile.clone())
+                                        .unwrap_or_default();
+                                    if !saved.is_empty() {
+                                        let stem = std::path::Path::new(&saved)
+                                            .file_stem()
+                                            .map(|s| s.to_string_lossy().to_string())
+                                            .unwrap_or_default();
+                                        let cand = root().join("voices").join(format!("{stem}.jpg"));
+                                        if cand.is_file() {
+                                            self.run_op(
+                                                json!({ "op": "set_avatar", "project": self.project.clone(),
+                                                        "speaker": spk.clone(),
+                                                        "image": cand.display().to_string() }),
+                                                ctx,
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    });
+                });
+            ui.add_space(8.0);
 
-            // Candidate faces found in this speaker's own lines: click one to use it.
+            // Candidate faces found in this speaker's own lines: large cards, click one to use it.
             let cand_file = root()
                 .join("dub_output")
                 .join(&self.project)
                 .join("avatars")
                 .join("candidates.json");
-            let mut cands: Vec<(String, String, String)> = Vec::new();
+            let mut cands: Vec<(String, String, f64)> = Vec::new();
             if let Ok(txt) = std::fs::read_to_string(&cand_file) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                     if let Some(arr) = v.get(&spk).and_then(|x| x.as_array()) {
                         for o in arr {
-                            let cl = o.get("cluster").map(|c| c.to_string()).unwrap_or_default();
+                            let cl = o
+                                .get("group")
+                                .or_else(|| o.get("cluster"))
+                                .and_then(|c| c.as_str())
+                                .unwrap_or("")
+                                .to_owned();
                             let av = o.get("avatar").and_then(|a| a.as_str()).unwrap_or("");
                             let sh = o.get("share").and_then(|s| s.as_f64()).unwrap_or(0.0);
-                            if !av.is_empty() {
-                                cands.push((cl.clone(), av.to_owned(), format!("face {} - {:.0}%", cl, sh * 100.0)));
+                            if !cl.is_empty() && !av.is_empty() && std::path::Path::new(av).is_file() {
+                                cands.push((cl, av.to_owned(), sh));
                             }
                         }
                     }
                 }
             }
-            if !cands.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("PICK FACE").small().color(t.muted));
-                    for (cluster, path, tip) in &cands {
-                        if !std::path::Path::new(path).is_file() {
-                            continue;
-                        }
-                        let img = egui::Image::new(format!("file:///{}", path.replace('\\', "/")))
-                            .fit_to_exact_size(egui::vec2(34.0, 34.0))
-                            .sense(egui::Sense::click());
-                        if ui.add(img).on_hover_text(tip.clone()).clicked() {
-                            self.run_op(
-                                json!({ "op": "pick_face", "project": self.project.clone(),
-                                        "speaker": spk.clone(), "cluster": cluster }),
-                                ctx,
-                            );
-                        }
+            ui.add_space(8.0);
+            egui::Frame::NONE
+                .fill(t.panel)
+                .stroke(Stroke::new(1.0, t.line))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 2.0).max(280.0));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(bold_text(&format!("PICK A FACE FOR {spk}"), 12.5).color(t.ink));
+                        ui.label(RichText::new("larger previews · click a face to assign it").small().color(t.muted));
+                    });
+                    ui.add_space(4.0);
+                    if cands.is_empty() {
+                        ui.label(RichText::new("No candidate faces for this speaker yet. Run 3. Find Faces, or pick any group below.").small().color(t.muted));
                     }
-                });
-            }
-
-            // Same character split across two speaker ids? Fold one into the other.
-            let others: Vec<String> = spk_keys.iter().filter(|s| **s != spk).cloned().collect();
-            if !others.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("MERGE").small().color(t.muted));
-                    if self.spk_merge_into.is_empty() || !others.contains(&self.spk_merge_into) {
-                        self.spk_merge_into = others[0].clone();
-                    }
-                    let lbl = speaker_label(&self.spk_merge_into, &self.speakers_info);
-                    bounded_combo(ui, "s3_merge", 190.0, &lbl, |ui| {
-                        for o in &others {
-                            ui.selectable_value(
-                                &mut self.spk_merge_into,
-                                o.clone(),
-                                speaker_label(o, &self.speakers_info),
-                            );
+                    let mut picked: Option<String> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                        for (cluster, path, share) in &cands {
+                            let selected = self
+                                .speakers_info
+                                .get(&spk)
+                                .map(|i| i.avatar_group == *cluster)
+                                .unwrap_or(false);
+                            let tip = format!("Use face group {cluster} for {spk} — {:.0}% match", share * 100.0);
+                            let img = egui::Image::new(format!("file:///{}", path.replace('\\', "/")))
+                                .fit_to_exact_size(Vec2::splat(108.0))
+                                .sense(Sense::click());
+                            egui::Frame::NONE
+                                .fill(if selected { t.chip } else { t.panel })
+                                .stroke(Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { t.line_strong } else { t.line }))
+                                .inner_margin(Margin::symmetric(8, 7))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(124.0);
+                                    ui.set_max_width(124.0);
+                                    ui.vertical(|ui| {
+                                        if ui.add(img).on_hover_text(tip).clicked() {
+                                            picked = Some(cluster.clone());
+                                        }
+                                        ui.label(bold_text(cluster, 12.0));
+                                        ui.label(
+                                            RichText::new(format!("{:.0}% match", share * 100.0))
+                                                .small()
+                                                .color(t.muted),
+                                        );
+                                    });
+                                });
                         }
                     });
-                    if ui.button(format!("Merge {} into {}", spk, self.spk_merge_into)).clicked() {
+                    if let Some(cluster) = picked {
                         self.run_op(
-                            json!({ "op": "merge_speakers", "project": self.project.clone(),
-                                    "from": spk.clone(), "into": self.spk_merge_into.clone() }),
+                            json!({ "op": "pick_face", "project": self.project.clone(),
+                                    "speaker": spk.clone(), "cluster": cluster }),
                             ctx,
                         );
                     }
                 });
-            }
         }
 
         // FACE GROUPS — every face cluster in the episode, with the speaker ids
@@ -2889,23 +3172,27 @@ impl DubStudioApp {
                     if !groups.is_empty() {
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("FACE GROUPS").small().strong().color(t.muted));
+                            ui.label(bold_text("ALL FACE GROUPS", 12.5).color(t.ink));
                             ui.label(
                                 RichText::new(format!(
-                                    "{} group(s) — same face = same speaker",
-                                    groups.len()
+                                    "{} group(s) · same face = same speaker · click a face to give it to {}",
+                                    groups.len(),
+                                    speaker_label(&self.selected_speaker, &self.speakers_info)
                                 ))
                                 .small()
                                 .color(t.muted),
                             );
                         });
-                        let spk_name = speaker_label(&self.selected_speaker, &self.speakers_info);
+                        ui.add_space(4.0);
                         let mut clicked_group: Option<String> = None;
-                        egui::ScrollArea::horizontal()
-                            .id_salt("s3_face_groups")
-                            .auto_shrink([false, true])
+                        egui::Frame::NONE
+                            .fill(t.panel)
+                            .stroke(Stroke::new(1.0, t.line))
+                            .inner_margin(Margin::symmetric(12, 10))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
+                                ui.set_width((ui.available_width() - 2.0).max(280.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                                     for g in &groups {
                                         let gid = g
                                             .get("id")
@@ -2942,45 +3229,50 @@ impl DubStudioApp {
                                                     .join("  ")
                                             })
                                             .unwrap_or_default();
+                                        let selected = self
+                                            .speakers_info
+                                            .get(&self.selected_speaker)
+                                            .map(|i| i.avatar_group == gid)
+                                            .unwrap_or(false);
                                         let frame = egui::Frame::NONE
-                                            .fill(t.chip)
-                                            .stroke(Stroke::new(1.0, t.line))
-                                            .inner_margin(Margin::symmetric(8, 6))
+                                            .fill(if selected { t.chip } else { t.panel })
+                                            .stroke(Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { t.line_strong } else { t.line }))
+                                            .inner_margin(Margin::symmetric(8, 7))
                                             .show(ui, |ui| {
-                                                ui.set_min_width(148.0);
-                                                ui.horizontal(|ui| {
-                                                    let img = egui::Image::new(format!(
-                                                        "file:///{}",
-                                                        cover.replace('\\', "/")
-                                                    ))
-                                                    .fit_to_exact_size(egui::vec2(46.0, 46.0))
-                                                    .sense(egui::Sense::click());
-                                                    let r = ui
-                                                        .add(img)
-                                                        .on_hover_text(format!(
-                                                            "Use this face for {}",
-                                                            spk_name
-                                                        ));
-                                                    ui.vertical(|ui| {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{} · {} faces",
-                                                                gid, faces
-                                                            ))
-                                                            .small()
-                                                            .strong(),
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(tags.as_str())
+                                                ui.set_min_width(126.0);
+                                                ui.set_max_width(126.0);
+                                                ui.vertical(|ui| {
+                                                    ui.add(
+                                                        egui::Image::new(format!(
+                                                            "file:///{}",
+                                                            cover.replace('\\', "/")
+                                                        ))
+                                                        .fit_to_exact_size(Vec2::splat(104.0)),
+                                                    );
+                                                    ui.label(
+                                                        bold_text(&format!("{gid} · {faces} faces"), 12.0),
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!("speakers: {tags}"))
                                                                 .small()
                                                                 .color(t.muted),
-                                                        );
-                                                    });
-                                                    r
-                                                })
-                                                .inner
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                });
                                             });
-                                        if frame.inner.clicked() {
+                                        let resp = ui
+                                            .interact(
+                                                frame.response.rect,
+                                                ui.scope_id().with(("s3_face_group_card", &gid)),
+                                                Sense::click(),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Use face group {gid} for {}",
+                                                speaker_label(&self.selected_speaker, &self.speakers_info)
+                                            ));
+                                        if resp.clicked() {
                                             clicked_group = Some(gid);
                                         }
                                     }
@@ -3184,6 +3476,11 @@ impl DubStudioApp {
                 });
             });
         }
+        }); // s3 speaker editor ScrollArea
+
+        ui.add_space(6.0);
+        return;
+        } // s3_tab == 1 (Speaker Editor & Faces)
 
         ui.add_space(10.0);
         let mut click_id: Option<String> = None;
@@ -3192,7 +3489,7 @@ impl DubStudioApp {
 
         let outer_w = ui.available_width();
         let total_w = (outer_w - 18.0).max(460.0);
-        let text_w = (total_w - 375.0).max(160.0);
+        let text_w = (total_w - 410.0).max(160.0);
 
         // Sticky Header pinned above table scroll
         egui::Frame::NONE
@@ -3204,7 +3501,7 @@ impl DubStudioApp {
                 ui.horizontal(|ui| {
                     th_label(ui, 42.0, t, "#");
                     th_label(ui, 80.0, t, "TIME");
-                    th_label(ui, 125.0, t, "ASSIGNED SPEAKER");
+                    th_label(ui, 160.0, t, "ASSIGNED SPEAKER");
                     th_label(ui, text_w, t, "LINE PREVIEW (CONFIRM SPEAKER LINE-BY-LINE)");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(bold_text("AUDIO", 11.0).color(t.muted));
@@ -3233,12 +3530,16 @@ impl DubStudioApp {
                                 ui.add_sized([80.0, 24.0], egui::Label::new(RichText::new(&line.time).small().color(t.muted)));
                                 let mut sp_cur = line.speaker.clone();
                                 let row_spk_lbl = speaker_label(&sp_cur, &self.speakers_info);
-                                bounded_combo(ui, ("s3_row_spk", &lid), 125.0, &row_spk_lbl, |ui| {
-                                    for s in &spk_keys {
-                                        if ui.selectable_value(&mut sp_cur, s.clone(), speaker_label(s, &self.speakers_info)).clicked() {
-                                            change_spk = Some((lid.clone(), s.clone()));
+                                let row_face = speaker_avatar_path(&self.speakers_info, &candidate_faces, &sp_cur);
+                                ui.horizontal(|ui| {
+                                    speaker_face_image(ui, &row_face, &sp_cur, 24.0, t);
+                                    bounded_combo(ui, ("s3_row_spk", &lid), 128.0, &row_spk_lbl, |ui| {
+                                        for s in &spk_keys {
+                                            if ui.selectable_value(&mut sp_cur, s.clone(), speaker_label(s, &self.speakers_info)).clicked() {
+                                                change_spk = Some((lid.clone(), s.clone()));
+                                            }
                                         }
-                                    }
+                                    });
                                 });
                                 ui.add_sized([text_w, 0.0], egui::Label::new(&line.src).wrap());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
