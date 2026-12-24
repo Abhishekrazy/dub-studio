@@ -40,6 +40,24 @@ DUB_ROOT = Path(os.environ.get("AUDIO8_DUB_ROOT", str(ROOT / "dub_output")))
 # finished episodes land here -- one file per episode, nothing else
 OUTPUT_ROOT = Path(os.environ.get("AUDIO8_OUTPUT_ROOT", str(ROOT / "Dubbed")))
 
+
+def voxcpm_ready() -> bool:
+    """True only when VoxCPM2's isolated interpreter AND weights are on disk."""
+    py = ROOT / ".venv-voxcpm" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not py.is_file():
+        return False
+    repo = ROOT / "voxcpm-cache" / "hub" / "models--openbmb--VoxCPM2"
+    try:
+        for weights in repo.glob("snapshots/*/model.safetensors"):
+            if weights.stat().st_size < 1_000_000_000:
+                continue
+            vae = weights.parent / "audiovae.pth"
+            if vae.is_file() and vae.stat().st_size > 100_000_000:
+                return True
+    except OSError:
+        pass
+    return False
+
 # ffmpeg: prefer the local static build installed next to the app
 _LOCAL_FFMPEG = ROOT / "ffmpeg" / "bin"
 
@@ -103,8 +121,14 @@ class Settings:
         self.final_loudnorm = False  # loudnorm would re-raise everything above the source
         # voice matching
         self.skip_quiet_lines = True    # do not dub signs/titles/silence
-        # audio8 | xtts | voxcpm (VoxCPM2, 48 kHz clone, opt-in until benchmarked).
-        self.voice_engine = os.environ.get("AUDIO8_VOICE_ENGINE") or "xtts"
+        # audio8 | xtts | voxcpm (VoxCPM2 2B, 48 kHz clone).
+        # Benchmark (Dec 2026): VoxCPM2 beat XTTS-v2 and Audio8 on Hindi WER and
+        # speaker similarity, so make it default when its env + weights exist.
+        # XTTS remains the fallback on installs without VoxCPM2.
+        _has_voxcpm = voxcpm_ready()
+        self.voice_engine = os.environ.get("AUDIO8_VOICE_ENGINE") or (
+            "voxcpm" if _has_voxcpm else "xtts"
+        )
         self.reuse_clips = True         # keep synthesised lines between renders
         self.fit_by_rewording = True   # shorten the Hindi instead of speeding it up
         self.hindi_style = "everyday"   # standard | everyday | hinglish

@@ -30,6 +30,13 @@ class DubTTS:
             self._engine = get_engine().load()
         return self
 
+    def close(self) -> None:
+        """Unload the Audio8 model and release its CUDA memory."""
+        self._engine = None
+        import audio8_core
+
+        audio8_core.unload_engine()
+
     def _key(self, text: str, speaker: str, ref_text: str | None, temperature: float) -> str:
         raw = f"{speaker}|{ref_text}|{temperature:.3f}|{text}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]

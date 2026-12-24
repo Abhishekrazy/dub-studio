@@ -1,4 +1,8 @@
-"""XTTS-v2 voice engine — same interface as DubTTS, backed by a local bridge process."""
+"""XTTS-v2 voice engine — same interface as DubTTS, backed by a local bridge process.
+
+The bridge is started on demand, reused for all lines of one render, then shut
+down by ``close()`` so its ~2 GB of GPU memory is returned to the system.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -6,16 +10,18 @@ import json
 import os
 import socket
 import subprocess
-import sys
 import time
 import urllib.request
 from pathlib import Path
 
 from .config import ROOT  # the data root (holds .venv-xtts, tools/)
-VENV_PY = ROOT / ".venv-xtts" / "Scripts" / "python.exe"
-SERVER = ROOT / "tools" / "xtts_server.py"
+
+VENV_PY = ROOT / ".venv-xtts" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+SERVER = Path(__file__).resolve().parent / "xtts_server.py"
 PORT = 7871
+SERVICE = "dub-studio-xtts2"
 CREATE_NO_WINDOW = 0x0800_0000 if os.name == "nt" else 0
+_BRIDGE_PROC: subprocess.Popen | None = None
 
 
 def _port_open(port: int = PORT) -> bool:
@@ -26,37 +32,88 @@ def _port_open(port: int = PORT) -> bool:
         return False
 
 
-def _healthy(timeout: float = 1.5) -> bool:
+def _probe(timeout: float = 1.5) -> dict | None:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=timeout) as r:
-            return json.loads(r.read()).get("ok", False)
+            return json.loads(r.read())
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def _healthy(timeout: float = 1.5) -> bool:
+    body = _probe(timeout)
+    return bool(body and body.get("service") == SERVICE and body.get("ok") and body.get("model"))
+
+
+def _log_tail(max_chars: int = 1200) -> str:
+    try:
+        text = (ROOT / "logs" / "xtts_bridge.log").read_text(encoding="utf-8", errors="replace")
+        return text[-max_chars:].strip() or "(log is empty)"
+    except OSError:
+        return "(no bridge log)"
+
+
+def shutdown_bridge(wait: float = 20.0) -> None:
+    """Ask the XTTS bridge to exit and make sure its port/process is gone."""
+    global _BRIDGE_PROC
+    proc, _BRIDGE_PROC = _BRIDGE_PROC, None
+    if _port_open():
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{PORT}/shutdown", data=b"{}",
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                r.read()
+        except Exception:  # noqa: BLE001
+            pass
+        deadline = time.time() + wait
+        while time.time() < deadline and _port_open():
+            time.sleep(0.2)
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                   capture_output=True, timeout=10)
+                else:
+                    proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class XttsTTS:
-    """Keeps the bridge alive and asks it to speak each line."""
+    """Keeps the bridge alive during a render and releases it afterwards."""
 
     language = "hi"
 
     def __init__(self, cache_dir: str | Path):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._started = None
 
     # ------------------------------------------------------------------ bridge
     def _spawn(self) -> None:
+        global _BRIDGE_PROC
         if not VENV_PY.is_file():
             raise RuntimeError(
                 "XTTS environment missing: create J:\\Audio8-TTS\\.venv-xtts "
                 "(see README)")
-        flags = CREATE_NO_WINDOW
-        subprocess.Popen(
-            [str(VENV_PY), str(SERVER), str(PORT)],
-            cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=flags,
-        )
-        print("[xtts] bridge starting (first run loads the model, ~2 min)", flush=True)
+        env = os.environ.copy()
+        env.setdefault("HF_HOME", str(ROOT / "hf-cache"))
+        env.setdefault("HF_HUB_CACHE", str(ROOT / "hf-cache" / "hub"))
+        env["PYTHONIOENCODING"] = "utf-8"
+        log_dir = ROOT / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "xtts_bridge.log"
+        with open(log_file, "ab", buffering=0) as logf:
+            _BRIDGE_PROC = subprocess.Popen(
+                [str(VENV_PY), str(SERVER), str(PORT)],
+                cwd=str(ROOT), env=env, stdout=logf, stderr=logf,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        print(f"[xtts] bridge starting (loads the model, ~2 min; log: {log_file})", flush=True)
 
     def ensure(self, wait: float = 240.0) -> bool:
         if _healthy():
@@ -64,9 +121,25 @@ class XttsTTS:
         if not _port_open():
             self._spawn()
         deadline = time.time() + wait
+        started = time.time()
         while time.time() < deadline:
-            if _healthy():
+            body = _probe()
+            if body and body.get("service") == SERVICE and body.get("ok") and body.get("model"):
                 return True
+            if body is not None and body.get("service") != SERVICE:
+                raise RuntimeError(
+                    f"127.0.0.1:{PORT} is used by another process (not the Dub Studio XTTS bridge)"
+                )
+            if body and body.get("error"):
+                raise RuntimeError(f"XTTS bridge failed to load: {body['error']}")
+            # The server imports torch/TTS before binding the port (can take
+            # >15 s). Only call it dead when the process actually exited.
+            proc_dead = _BRIDGE_PROC is not None and _BRIDGE_PROC.poll() is not None
+            if not _port_open() and proc_dead and time.time() - started > 5:
+                raise RuntimeError(
+                    f"XTTS bridge exited during startup (exit code {_BRIDGE_PROC.returncode}). "
+                    "Bridge log:\n" + _log_tail()
+                )
             time.sleep(1.0)
         return False
 
@@ -95,7 +168,7 @@ class XttsTTS:
         if dst.is_file() and dst.stat().st_size > 1000:
             return dst
         if not self.ensure():
-            raise RuntimeError("XTTS bridge did not come up (see tools/xtts_server.py)")
+            raise RuntimeError("XTTS bridge did not come up (see logs/xtts_bridge.log)")
 
         payload = json.dumps({
             "text": text, "ref": str(reference_audio), "out": str(dst),
@@ -111,7 +184,19 @@ class XttsTTS:
         return dst
 
     def close(self) -> None:
-        """Leave the bridge running: it is reused by the next render."""
+        """Stop the bridge and release its GPU memory now."""
+        shutdown_bridge()
+
+
+def shutdown_engines() -> None:
+    """Stop every bridge process this engine process may have started."""
+    shutdown_bridge()
+    try:
+        from .tts_voxcpm import shutdown_bridge as _stop_voxcpm
+
+        _stop_voxcpm()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def make_tts(settings, cache_dir: str | Path, **kwargs):
@@ -120,9 +205,14 @@ def make_tts(settings, cache_dir: str | Path, **kwargs):
     if engine in ("xtts", "xtts-v2", "xttsv2"):
         return XttsTTS(cache_dir)
     if engine in ("voxcpm", "voxcpm2", "vox-cpm", "voxcpm-2"):
-        from .tts_voxcpm import VoxCPMTTS
+        from .config import voxcpm_ready
 
-        return VoxCPMTTS(cache_dir)
+        if voxcpm_ready():
+            from .tts_voxcpm import VoxCPMTTS
+
+            return VoxCPMTTS(cache_dir)
+        print("[tts] VoxCPM2 env/weights incomplete -> falling back to XTTS-v2", flush=True)
+        return XttsTTS(cache_dir)
     from .tts import DubTTS
 
     return DubTTS(cache_dir, **kwargs)

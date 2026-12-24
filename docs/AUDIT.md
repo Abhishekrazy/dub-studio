@@ -10,13 +10,15 @@ how much each gap hurts a real episode. This is a working audit, not marketing.
    `.venv` (PyTorch ≈ 8 GB), ffmpeg or models (≈ 20 GB). On a fresh PC it opens and
    says engine not found. There is also no engine-pack bootstrap, code signing or
    auto-update. This is the single biggest product gap.
-2. **Voice cloning is still the weakest output stage.**
-   The default is XTTS-v2 (2023, 24 kHz); Audio8-TTS 0.6B is the other option.
-   VoxCPM2 2B (Apache-2.0, 30 languages incl. Hindi, 48 kHz, ~5.7 GB VRAM) is now
-   installed and exposed as an **opt-in** `voice_engine = voxcpm`. It uses
-   reference-only cloning (its prompt/continuation mode looped on Japanese→Hindi
-   in testing). No listening A/B, ASR intelligibility or speaker-similarity score
-   against XTTS was obtained yet, so it is not the default and not called better.
+2. **Voice cloning was the weakest output stage — now upgraded.**
+   VoxCPM2 2B (Apache-2.0, 30 languages incl. Hindi, 48 kHz) is installed and is
+   the default when `.venv-voxcpm` + weights exist (otherwise XTTS-v2 fallback).
+   On 4 real lines it beat XTTS-v2 and Audio8 on Hindi WER (11.2% vs 28.9% /
+   35.4%) and speaker similarity (0.761 vs 0.754 / 0.711); see
+   [BENCHMARK.md](BENCHMARK.md). It uses reference-only cloning (its
+   prompt/continuation mode looped on Japanese→Hindi in testing). Remaining:
+   needs ~6.7 GB free VRAM at load, no listening MOS or multi-episode benchmark
+   yet, and voice style/emotion control per line is not exposed.
 3. **No real lip-sync.**
    "Lip-sync" is timing fit (global speed + atempo + centre) and a playback
    monitor. There is no forced alignment at word/phoneme level, no viseme/mouth
@@ -53,8 +55,11 @@ how much each gap hurts a real episode. This is a working audit, not marketing.
 10. **No undo/redo stack, project snapshots or crash recovery**, only per-line
     restore for deleted lines. A long render failure loses manual edits unless
     the project file was saved.
-11. **No MCP surface before this release** (now `engine/mcp_server.py`, 16 tools,
+11. **No MCP surface before v0.3.28** (now `engine/mcp_server.py`, 16 tools,
     stdio). No in-app MCP status/config helper yet; docs only.
+12. **GPU models were kept pinned after jobs** — fixed in v0.3.29: both TTS
+    bridges shut down after each render or 120 s idle, pipeline releases models
+    before mux, and engine `finally` unloads Audio8 + CUDA caches.
 
 ## Is a UI update needed? Yes — targeted, not a redesign
 

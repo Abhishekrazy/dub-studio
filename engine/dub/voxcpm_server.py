@@ -2,24 +2,51 @@
 
 Started by dub.tts_voxcpm. 127.0.0.1 only.
 
-    GET  /health
-    POST /synth {"text", "ref", "out", "ref_text", "cfg_value", "inference_timesteps"}
+    GET  /health      -> {"ok", "service", "model", "error"}
+    POST /synth       -> {"text", "ref", "out", "cfg_value", "inference_timesteps"}
+    POST /shutdown    -> stops this bridge process (the caller closes it)
+
+Also exits on its own after AUDIO8_BRIDGE_IDLE seconds (default 120) with no
+requests, so a crashed/killed engine cannot leave ~5.7 GB pinned on the GPU.
 """
 from __future__ import annotations
 
+import gc
 import json
+import os
 import sys
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PORT = 7872
 MODEL = "openbmb/VoxCPM2"
+SERVICE = "dub-studio-voxcpm2"
+IDLE_SECONDS = max(8, int(os.environ.get("AUDIO8_BRIDGE_IDLE", "120")))
 
 _model = None
 _load_error = ""
 _lock = threading.Lock()
+
+_activity_lock = threading.Lock()
+_active = 0
+_last_activity = time.time()
+
+
+def _begin() -> None:
+    global _active, _last_activity
+    with _activity_lock:
+        _active += 1
+        _last_activity = time.time()
+
+
+def _end() -> None:
+    global _active, _last_activity
+    with _activity_lock:
+        _active = max(0, _active - 1)
+        _last_activity = time.time()
 
 
 def load():
@@ -39,6 +66,35 @@ def load():
     return _model
 
 
+def _unload_model() -> None:
+    global _model
+    with _lock:
+        _model = None
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _watchdog(server: ThreadingHTTPServer) -> None:
+    while True:
+        time.sleep(5)
+        with _activity_lock:
+            stale = _active == 0 and (time.time() - _last_activity) > IDLE_SECONDS
+        if stale:
+            print("[voxcpm] idle -> shutting down and releasing VRAM", flush=True)
+            try:
+                server.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -52,13 +108,28 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/health":
-            self._json(200, {"ok": True, "service": "dub-studio-voxcpm2",
-                             "model": _model is not None, "error": _load_error})
-        else:
-            self._json(404, {"error": "unknown path"})
+        _begin()
+        try:
+            if self.path == "/health":
+                self._json(200, {"ok": True, "service": SERVICE,
+                                 "model": _model is not None, "error": _load_error})
+            else:
+                self._json(404, {"error": "unknown path"})
+        finally:
+            _end()
 
     def do_POST(self):
+        _begin()
+        try:
+            self._handle_post()
+        finally:
+            _end()
+
+    def _handle_post(self):
+        if self.path == "/shutdown":
+            self._json(200, {"ok": True, "bye": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         if self.path != "/synth":
             self._json(404, {"error": "unknown path"})
             return
@@ -71,7 +142,6 @@ class Handler(BaseHTTPRequestHandler):
         text = (req.get("text") or "").strip()
         ref = req.get("ref")
         out = req.get("out")
-        ref_text = (req.get("ref_text") or "").strip()
         if not text or not ref or not out:
             self._json(400, {"error": "text, ref and out are required"})
             return
@@ -106,14 +176,25 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    global _last_activity
     port = int(sys.argv[1]) if len(sys.argv) > 1 else PORT
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"[voxcpm] bridge on http://127.0.0.1:{port}", flush=True)
+    # Load BEFORE binding the port: a half-bound server that is not accepting
+    # yet fills its listen backlog while the client polls /health and can look
+    # like a crashed process.
     try:
         load()
     except Exception:
         traceback.print_exc()
-    server.serve_forever()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    _last_activity = time.time()
+    print(f"[voxcpm] bridge on http://127.0.0.1:{port}", flush=True)
+    threading.Thread(target=_watchdog, args=(server,), daemon=True).start()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        _unload_model()
+        print("[voxcpm] bridge stopped", flush=True)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ Model: https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b  (Apache-2.0)
 
 from __future__ import annotations
 
+import gc
 import os
 import re
 import time
@@ -124,6 +125,21 @@ class Audio8TTS:
     def device(self) -> str:
         self.load()
         return self._device
+
+    def unload(self) -> None:
+        """Drop the model/processor references so CUDA memory can be reclaimed."""
+        self._model = None
+        self._processor = None
+        self._device = None
+        self._load_time = 0.0
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
 
     def info(self) -> dict:
         return {
@@ -279,3 +295,23 @@ def get_engine(model_dir: str | None = None, device: str | None = None) -> Audio
     if _ENGINE is None:
         _ENGINE = Audio8TTS(model_dir=model_dir, device=device)
     return _ENGINE
+
+
+def unload_engine() -> None:
+    """Release the Audio8 singleton and clear the CUDA allocator cache."""
+    global _ENGINE
+    engine, _ENGINE = _ENGINE, None
+    if engine is not None:
+        try:
+            engine.unload()
+        except Exception:  # noqa: BLE001
+            pass
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:  # noqa: BLE001
+        pass

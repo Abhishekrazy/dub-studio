@@ -32,8 +32,8 @@ class ASRSegment:
 # Phrases Whisper emits over music/silence regardless of the audio content
 HALLUCINATIONS = (
     "amara.org", "dramatisk", "thanks for watching", "thank you for watching",
-    "subscribe", "subtitles by", "sottotitoli", "untertitel", "ご視聴", "字幕",
-    "ご覧いただき", "チャンネル登録", "mbc", "превод", "revisado",
+    "subscribe", "subtitles by", "sottotitoli", "untertitel", "ã”è¦–è´", "å­—å¹•",
+    "ã”è¦§ã„ãŸã ã", "ãƒãƒ£ãƒ³ãƒãƒ«ç™»éŒ²", "mbc", "Ð¿Ñ€ÐµÐ²Ð¾Ð´", "revisado",
 )
 
 _SCRIPT_HINTS = [
@@ -83,7 +83,7 @@ def is_hallucination(text: str, duration: float) -> bool:
     words = re.findall(r"\w+", low)
     if len(words) >= 8:
         top, count = Counter(words).most_common(1)[0]
-        if count / len(words) > 0.4:      # "え? え? え? え? ..." / "1, 2, 3, 4, ..."
+        if count / len(words) > 0.4:      # "ãˆ? ãˆ? ãˆ? ãˆ? ..." / "1, 2, 3, 4, ..."
             return True
     if re.search(r"(.{2,14}?)\1{3,}", low):   # repeated phrase loop
         return True
@@ -168,15 +168,30 @@ class WhisperASR:
         )
         return self
 
+    @staticmethod
+    def _to_16k(mono: np.ndarray, sr: int) -> np.ndarray:
+        """Whisper expects 16 kHz. Resample explicitly instead of relying on the
+        installed transformers/torchaudio pipeline to do it from a dict."""
+        mono = np.asarray(mono, dtype=np.float32).reshape(-1)
+        if int(sr) == 16000:
+            return mono
+        import torch
+        import torchaudio
+
+        t = torch.from_numpy(np.ascontiguousarray(mono)).reshape(1, -1)
+        return torchaudio.functional.resample(t, int(sr), 16000).reshape(-1).numpy()
+
     def transcribe_clip(self, mono: np.ndarray, sr: int, language: str | None = None) -> str:
         self.load()
+        mono = self._to_16k(mono, sr)
+        sr = 16000
         if mono.size < int(0.2 * sr):
             return ""
         kwargs = {"task": "transcribe"}
         if language:
             kwargs["language"] = language
         result = self._pipe(
-            {"array": mono, "sampling_rate": sr},
+            {"raw": mono, "sampling_rate": sr},
             return_timestamps=False,
             generate_kwargs=kwargs,
         )
@@ -187,13 +202,15 @@ class WhisperASR:
     ) -> list[ASRSegment]:
         """Transcribe one VAD region, keeping Whisper's own line timestamps."""
         self.load()
+        mono = self._to_16k(mono, sr)
+        sr = 16000
         if mono.size < int(0.2 * sr):
             return []
         kwargs = {"task": "transcribe"}
         if language:
             kwargs["language"] = language
         result = self._pipe(
-            {"array": mono, "sampling_rate": sr},
+            {"raw": mono, "sampling_rate": sr},
             return_timestamps=True,
             generate_kwargs=kwargs,
         )
@@ -291,7 +308,7 @@ class WhisperASR:
                     "asr",
                     idx + 1,
                     total_reg,
-                    f"Part {idx + 1}/{total_reg} ({mm}:{ss:02d}) · {len(segments)} lines",
+                    f"Part {idx + 1}/{total_reg} ({mm}:{ss:02d}) Â· {len(segments)} lines",
                 )
             if (idx + 1) % 50 == 0:
                 print(f"[asr]   {idx+1}/{len(regions)} regions", flush=True)
@@ -303,11 +320,13 @@ class WhisperASR:
 
     # ------------------------------------------------------------------ fallback
     def _transcribe_whole(self, mono: np.ndarray, sr: int, language: str | None):
+        mono = self._to_16k(mono, sr)
+        sr = 16000
         kwargs = {"task": "transcribe"}
         if language:
             kwargs["language"] = language
         result = self._pipe(
-            {"array": mono, "sampling_rate": sr},
+            {"raw": mono, "sampling_rate": sr},
             return_timestamps=True,
             chunk_length_s=30,
             stride_length_s=5,

@@ -2,8 +2,9 @@
 
 VoxCPM2 (OpenBMB, Apache-2.0, 2B params, 30 languages incl. Hindi and Japanese,
 48 kHz) runs in ``<root>/.venv-voxcpm``; this process talks to it over
-localhost:7872 (see voxcpm_server.py). Needs a reference clip per speaker like
-XTTS, but also uses the reference transcript for "ultimate" cloning.
+localhost:7872 (see voxcpm_server.py). Needs a reference clip per speaker.
+The bridge is reused within one render and shut down by ``close()`` so its
+~5.7 GB of GPU memory is returned to the system.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ VENV_PY = ROOT / ".venv-voxcpm" / ("Scripts/python.exe" if os.name == "nt" else 
 SERVER = Path(__file__).resolve().parent / "voxcpm_server.py"
 PORT = 7872
 CREATE_NO_WINDOW = 0x0800_0000 if os.name == "nt" else 0
+_BRIDGE_PROC: subprocess.Popen | None = None
 
 
 def _port_open(port: int = PORT) -> bool:
@@ -64,14 +66,46 @@ def _log_tail(max_chars: int = 1200) -> str:
         return "(no bridge log)"
 
 
+def shutdown_bridge(wait: float = 20.0) -> None:
+    """Ask the VoxCPM2 bridge to exit and make sure its port/process is gone."""
+    global _BRIDGE_PROC
+    proc, _BRIDGE_PROC = _BRIDGE_PROC, None
+    if _port_open():
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{PORT}/shutdown", data=b"{}",
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                r.read()
+        except Exception:  # noqa: BLE001
+            pass
+        deadline = time.time() + wait
+        while time.time() < deadline and _port_open():
+            time.sleep(0.2)
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                   capture_output=True, timeout=10)
+                else:
+                    proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 class VoxCPMTTS:
-    """Keep the VoxCPM2 bridge alive and ask it to speak each line."""
+    """Keep the VoxCPM2 bridge alive for a render and release it afterwards."""
 
     def __init__(self, cache_dir: str | Path, *args, **kwargs):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def _spawn(self) -> None:
+        global _BRIDGE_PROC
         if not VENV_PY.is_file():
             raise RuntimeError(
                 f"VoxCPM2 environment missing: create {ROOT / '.venv-voxcpm'} with\n"
@@ -88,7 +122,7 @@ class VoxCPMTTS:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / "bridge.log"
         with open(log_file, "ab", buffering=0) as logf:
-            subprocess.Popen(
+            _BRIDGE_PROC = subprocess.Popen(
                 [str(VENV_PY), str(SERVER), str(PORT)],
                 cwd=str(ROOT), env=env,
                 stdout=logf, stderr=logf,
@@ -106,7 +140,6 @@ class VoxCPMTTS:
             spawned = True
         started = time.time()
         deadline = started + wait
-        seen_port = False
         while time.time() < deadline:
             body = _probe()
             if body is not None and not _ours(body):
@@ -118,16 +151,14 @@ class VoxCPMTTS:
                 return True
             if body and body.get("error"):
                 raise RuntimeError(f"VoxCPM2 bridge failed to load: {body['error']}")
-            if _port_open():
-                seen_port = True
-            elif spawned and (not seen_port or time.time() - started > 15):
-                # The launcher binds 127.0.0.1:7872 before loading the model. No
-                # port at all, or the port disappeared, means the bridge process
-                # died (usually not enough free VRAM/RAM). Fail fast with the log.
+            # The server loads the model BEFORE binding its port. While loading,
+            # only process liveness can tell us whether it exited.
+            if spawned and _BRIDGE_PROC is not None and _BRIDGE_PROC.poll() is not None:
                 tail = _log_tail()
                 raise RuntimeError(
-                    "VoxCPM2 bridge exited while loading the model. Free GPU/RAM "
-                    f"(needs ~6 GB VRAM, ~8 GB RAM) and retry. Bridge log:\n{tail}"
+                    "VoxCPM2 bridge exited while loading the model "
+                    f"(exit code {_BRIDGE_PROC.returncode}). Free GPU/RAM (needs "
+                    f"~6 GB VRAM, ~8 GB RAM) and retry. Bridge log:\n{tail}"
                 )
             time.sleep(1.0)
         return False
@@ -195,7 +226,8 @@ class VoxCPMTTS:
                 pass
 
     def close(self) -> None:
-        """Leave the bridge running: the next render reuses the loaded model."""
+        """Stop the bridge and release its ~5.7 GB of GPU memory now."""
+        shutdown_bridge()
 
 
 # make_tts() lives in tts_xtts.py and imports this lazily.

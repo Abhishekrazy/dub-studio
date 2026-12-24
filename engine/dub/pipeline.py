@@ -1341,12 +1341,41 @@ class Dubber:
         self.log(f"cleanup freed {freed/1e6:.1f} MB; kept project.json, *.hi.srt, final video")
         return result
 
+    def release_tts(self) -> None:
+        """Unload the voice engine (and its bridge process) immediately."""
+        tts, self._tts = getattr(self, "_tts", None), None
+        if tts is not None:
+            try:
+                close = getattr(tts, "close", None)
+                if close is not None:
+                    close()
+                self.log("voice engine released from GPU")
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"voice engine release warning: {exc}")
+        # the Audio8 TTS engine is a module-level singleton in audio8_core, so
+        # dropping our reference alone keeps ~5.5 GB pinned on the GPU
+        try:
+            import audio8_core
+
+            audio8_core.unload_engine()
+        except Exception:  # noqa: BLE001
+            pass
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
     def close(self, release_gpu: bool | None = None) -> None:
         """Unload every model and give the VRAM back to the system.
 
         Windows starts paging (and the whole desktop stutters) when a
         long-lived process keeps ~8 GB of models resident after a job.
         """
+        self.release_tts()
         self._asr = None
         self._diarizer = None
         self._translator = None
@@ -1354,16 +1383,7 @@ class Dubber:
         self._translator_jp = None
         self._translator_alt = None
         self._emotion = None
-        self._tts = None
         self._anchors = {}
-        # the Audio8 TTS engine is a module-level singleton in audio8_core, so
-        # dropping our reference alone keeps ~5.5 GB pinned on the GPU
-        try:
-            import audio8_core
-
-            audio8_core._ENGINE = None
-        except Exception:  # noqa: BLE001
-            pass
         gc.collect()
         if release_gpu is None:
             release_gpu = os.environ.get("AUDIO8_KEEP_GPU") != "1"
@@ -1602,6 +1622,13 @@ class Dubber:
             return None
 
     def render(self, output: str | Path | None = None, keep_work: bool = True, on_event=None) -> Path:
+        """Render a dub; always unload every model/bridge, even on exception."""
+        try:
+            return self._render_impl(output=output, keep_work=keep_work, on_event=on_event)
+        finally:
+            self.close()
+
+    def _render_impl(self, output: str | Path | None = None, keep_work: bool = True, on_event=None) -> Path:
         t0 = time.time()
         from .tts import DubTTS
         from .tts_xtts import make_tts
@@ -1902,6 +1929,10 @@ class Dubber:
             if rewritten:
                 self.log(f"fit by rewording: shortened {rewritten} line(s) so they need "
                          f"no speed-up (voice keeps its natural tone)")
+
+        # All speech is generated (no TTS calls below): release the voice model
+        # before the timeline assembly/mux so VRAM is not held after use.
+        self.release_tts()
 
         # 1) adaptive global speed: make the median line fit its slot exactly
         base_speed = float(getattr(self.settings, "speech_speed", 1.0) or 1.0)

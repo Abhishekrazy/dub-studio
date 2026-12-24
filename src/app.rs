@@ -68,7 +68,15 @@ impl Default for UiPrefs {
             step: 1,
             language: "auto".to_owned(),
             hindi_style: "everyday".to_owned(),
-            voice_engine: "xtts".to_owned(),
+            // VoxCPM2 is the default voice engine when its isolated env is installed;
+            // otherwise keep XTTS-v2 so the app never points at a missing engine.
+            voice_engine: if root().join(".venv-voxcpm").is_dir()
+                && root().join("voxcpm-cache").join("hub").join("models--openbmb--VoxCPM2").is_dir()
+            {
+                "voxcpm".to_owned()
+            } else {
+                "xtts".to_owned()
+            },
             quillpad: true,
             s1_with_video: true,
             preview_bg: true,
@@ -3974,7 +3982,7 @@ impl DubStudioApp {
                         };
                         let eng_label = match self.voice_engine.as_str() {
                             "audio8" => "Audio8-TTS",
-                            "voxcpm" => "VoxCPM2 (48 kHz Clone, optional)",
+                            "voxcpm" => "VoxCPM2 (48 kHz Clone)",
                             _ => "XTTS-v2 (Voice Clone)",
                         };
 
@@ -4006,7 +4014,7 @@ impl DubStudioApp {
                                 ui.set_width(col_w);
                                 field_label(ui, t, "VOICE ENGINE");
                                 bounded_combo(ui, "cfg_eng", col_w, eng_label, |ui| {
-                                    for (val, lbl) in [("xtts", "XTTS-v2 (Voice Clone)"), ("voxcpm", "VoxCPM2 (48 kHz Clone, optional)"), ("audio8", "Audio8-TTS")] {
+                                    for (val, lbl) in [("voxcpm", "VoxCPM2 (48 kHz Clone)"), ("xtts", "XTTS-v2 (Voice Clone)"), ("audio8", "Audio8-TTS")] {
                                         if ui.selectable_value(&mut self.voice_engine, val.to_owned(), lbl).clicked() {
                                             cfg_changed = true;
                                         }

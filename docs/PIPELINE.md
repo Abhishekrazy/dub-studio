@@ -216,26 +216,32 @@ makes it more literal).
 
 | `voice_engine` | Engine | Notes |
 |---|---|---|
-| `voxcpm` | **VoxCPM2 2B** (OpenBMB, 2026) | **Optional, opt-in.** Apache-2.0, 30 languages incl. Hindi, 48 kHz output, short-clip zero-shot cloning. ~50 s load, ~5.1 GB VRAM (5.7 GB peak measured). Not yet A/B-benchmarked against XTTS; keep XTTS unless you want to try it. |
-| `xtts` | XTTS-v2 | older 24 kHz engine; kept as fallback |
-| `audio8` | Audio8-TTS 0.6B | original local voice engine |
+| `voxcpm` | **VoxCPM2 2B** (OpenBMB, 2026) | **Default when installed.** Apache-2.0, 30 languages incl. Hindi, 48 kHz. Benchmark (4 real lines): mean WER 11.2%, speaker cosine 0.761, 7.0 s/line, ~6.7 GB VRAM peak. 5.0 GB weights under `<root>/voxcpm-cache`. |
+| `xtts` | XTTS-v2 | fallback at 24 kHz. Benchmark: WER 28.9%, cosine 0.754, 10.5 s/line, ~3.2 GB peak. |
+| `audio8` | Audio8-TTS 0.6B | original local engine. Benchmark: WER 35.4%, cosine 0.711, 20.1 s/line, ~6.1 GB peak. |
 
-VoxCPM2 runs in its own environment so its newer deps do not touch the main
-engine env:
+Full method, per-line numbers and limitations: [BENCHMARK.md](BENCHMARK.md).
+`Settings.voice_engine` defaults to `voxcpm` only when `voxcpm_ready()` finds
+the isolated interpreter plus complete `model.safetensors` + `audiovae.pth`
+weights; otherwise it stays on `xtts`. `make_tts()` also falls back to XTTS if
+an explicitly selected `voxcpm` is no longer installed. Override with
+`AUDIO8_VOICE_ENGINE=voxcpm|xtts|audio8`. Existing projects keep their saved
+`settings.voice_engine`; pick **VoxCPM2 (48 kHz Clone)** in Settings → Voice
+Engine to switch one.
+
+VoxCPM2 runs in its own environment:
 
 ```powershell
 python -m venv .venv-voxcpm
 .venv-voxcpm\Scripts\python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
-.venv-voxcpm\Scripts\python -m pip install voxcpm==2.0.3
+.venv-voxcpm\Scripts\python -m pip install -r rust-app\engine\requirements-voxcpm.txt
 ```
 
-Its weights live in `<root>/voxcpm-cache/hub` (not `hf-cache`). `dub/voxcpm_server.py`
-is a localhost HTTP bridge (.venv-voxcpm cannot import the main env); `dub/tts_voxcpm.py`
-speaks to it at `127.0.0.1:7872`. Pick **VoxCPM2 (48 kHz Clone, optional)** in
-Settings → Voice Engine, or set `"voice_engine": "voxcpm"` in a project. **XTTS-v2
-remains the default**; `AUDIO8_VOICE_ENGINE=voxcpm` opts in globally. Needs a free
-~8 GB RAM and ~6 GB VRAM when the bridge loads (other GPU apps holding memory make
-it exit — the error and `voxcpm-cache/bridge.log` say so).
+Its weights live in `<root>/voxcpm-cache/hub`. `dub/voxcpm_server.py` is a
+localhost HTTP bridge (.venv-voxcpm cannot import the main env); `dub/tts_voxcpm.py`
+speaks to it at `127.0.0.1:7872`. Needs ~6.5 GB free VRAM and ~8 GB free RAM when
+the bridge loads; if GPU memory is held by another app, the load fails fast with
+`voxcpm-cache/bridge.log` in the error.
 
 It uses **reference-only cloning** (`reference_wav_path`). VoxCPM2's prompt/continuation
 mode with a Japanese reference transcript + Hindi target looped in testing, so it is
@@ -243,17 +249,30 @@ not exposed. The bad-case retry loop is disabled (`retry_badcase=False`). VoxCPM
 no per-call speed argument — the pipeline's existing atempo fitting handles timing
 exactly as with XTTS. A reference clip is required per speaker.
 
-Verification status: direct synthesis loaded in ~51 s (5.7 GB peak VRAM), produced
-48 kHz audio, and reference-only short lines were 2.5–2.9 s (plausible duration).
-Intelligibility (ASR transcript) and speaker similarity vs XTTS were **not** measured,
-and an end-to-end bridge run under live GPU contention was not completed. Treat it
-as experimental until you A/B it on your own speakers.
+### Releasing GPU memory after use
+
+No voice model is left pinned after a job:
+
+- `Dubber.render()` is a try/finally wrapper around `_render_impl()`: it calls
+  `release_tts()` right after the last TTS/rewording call (before timeline
+  assembly/mux), and `close()` in `finally` on both success and exceptions.
+- `dub/tts_xtts.py` and `dub/tts_voxcpm.py` POST `/shutdown` to their bridge,
+  wait for the port to close, and kill the bridge process tree if needed. Each
+  bridge also self-exits after 120 s without requests (`AUDIO8_BRIDGE_IDLE`).
+  Logs: `logs/xtts_bridge.log`, `voxcpm-cache/bridge.log`.
+- `engine.py` has a `finally` cleanup for every job (`shutdown_engines()` +
+  `audio8_core.unload_engine()` + CUDA empty cache), including errors/cancels.
+  Single-line preview (`line_audio`) and queued regeneration close their engine
+  explicitly as well.
+- Verified: VoxCPM2 through the real engine `line_audio` path peaked +6.0 GB and finished
+  39 MB below the starting nvidia-smi reading, with port 7872 closed and no
+  bridge process left. XTTS test went from 1.9 GB → 3.7 GB during load → 1.8 GB
+  after close, with port 7871 closed. Full benchmark close times: VoxCPM2 3.4 s,
+  XTTS 2.0 s, Audio8 0.4 s (`docs/BENCHMARK.md`).
 
 Other candidates checked: Qwen3-TTS 0.6B Base lists no Hindi; ZONOS3-Mini (Nov 2026)
-is interesting but documents installing Transformers from source; IndicF5 is
-Indic-focused and older; Chatterbox Multilingual is older. VoxCPM2 was chosen for
-installation because it covers Hindi and installs from PyPI — not because it was
-proven better here.
+documents installing Transformers from source; IndicF5 is Indic-focused and older;
+Chatterbox Multilingual is older. VoxCPM2 covers Hindi and installs from PyPI.
 
 ### Speaker faces and face groups
 

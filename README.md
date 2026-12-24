@@ -35,7 +35,7 @@ rust-app/                 <- this repo
 | 4 | Who speaks when | WavLM speaker embeddings + clustering |
 | 5 | Reference clip per character | re-transcribed best clip |
 | 6 | Translate → Hindi | **Hy-MT3**, NLLB-200, or IndicTrans2 (see [docs/PIPELINE.md](docs/PIPELINE.md#translators)) |
-| 7 | Hindi speech | **VoxCPM2 2B** (optional, 48 kHz), Audio8-TTS 0.6B, or XTTS-v2 (default) — zero-shot cloning from the speaker's reference |
+| 7 | Hindi speech | **VoxCPM2 2B** (default when installed, 48 kHz), XTTS-v2 (fallback), or Audio8-TTS 0.6B — zero-shot cloning from the speaker's reference. Models are released from VRAM after the render |
 | 8 | Fit + mix | pitch-preserving time stretch, then mix over the Demucs bed |
 | 9 | Mux | ffmpeg — new audio track over the untouched video |
 
@@ -118,12 +118,16 @@ never into your user profile:
 
 | Model | Purpose | Size |
 |---|---|---|
-| VoxCPM2 2B | optional experimental 48 kHz Hindi clone (`.venv-voxcpm`) | 5.0 GB |
+| VoxCPM2 2B | default 48 kHz Hindi clone when `.venv-voxcpm` is installed | 5.0 GB |
 | Audio8-TTS-Realistic-0.6b | voice engine | 2.4 GB |
 | Whisper large-v3 | speech to text | 5.8 GB |
 | WavLM base+ | speaker embeddings | 0.8 GB |
 | Hy-MT3 1.8B / NLLB-200 | translation | 3.6 / 4.6 GB |
 | XTTS-v2 + Vocos | fallback voice engine | 1.9 GB |
+
+Voice-engine benchmark (4 real episode lines, WER + speaker similarity + VRAM):
+[docs/BENCHMARK.md](docs/BENCHMARK.md). TTS and ASR models are released from
+VRAM after each render/preview; bridges also self-exit after 120 s idle.
 
 ## License
 

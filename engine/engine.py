@@ -432,6 +432,10 @@ def op_line_audio(spec: dict) -> int:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     emit(type="line-audio", line_id=line_id, audio=str(out), gen_dur=gen_dur, speed=seg["speed"], msg="generated")
     emit(type="done", output=str(out))
+    try:
+        engine.close()
+    except Exception:  # noqa: BLE001
+        pass
     return 0
 
 
@@ -1031,6 +1035,12 @@ def op_process_queue(spec: dict) -> int:
         seg["status"] = "ok"
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         emit(type="line-audio", line_id=lid, audio=str(out), gen_dur=gen_dur)
+
+    # Release the voice engine (and bridge VRAM) before any optional re-mix.
+    try:
+        tts.close()
+    except Exception:  # noqa: BLE001
+        pass
 
     out_path = ""
     if spec.get("remix"):
@@ -1862,6 +1872,33 @@ OPS = {
 }
 
 
+def _release_runtime_models() -> None:
+    """Stop bridge processes and drop GPU caches after an engine job."""
+    try:
+        from dub.tts_xtts import shutdown_engines
+
+        shutdown_engines()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import audio8_core
+
+        audio8_core.unload_engine()
+    except Exception:  # noqa: BLE001
+        pass
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Dub Studio headless engine")
     parser.add_argument("--job", required=True, help="job json path, or - for a self-check")
@@ -1877,12 +1914,19 @@ def main() -> int:
     if handler is None:
         emit(type="error", msg=f"unknown op: {op}")
         return 2
+    rc = 1
     try:
-        return handler(spec)
+        rc = handler(spec)
+        return rc
     except Exception as exc:  # noqa: BLE001
         emit(type="error", msg=f"{type(exc).__name__}: {exc}")
         traceback.print_exc(file=sys.stderr)
-        return 1
+        rc = 1
+        return rc
+    finally:
+        # Always release bridge VRAM, even when a handler raised or was cancelled
+        # between model use and its normal close path.
+        _release_runtime_models()
 
 
 if __name__ == "__main__":
