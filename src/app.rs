@@ -146,12 +146,13 @@ pub struct DubStudioApp {
     selected_id: Option<String>,
     selected_speaker: String,
     spk_search: String,
-    spk_merge_from: String,
     spk_merge_into: String,
     grp_merge_from: String,
     grp_merge_into: String,
     spk_filter_lines: bool,
     s3_tab: u8,
+    merge_search: String,
+    spk_merge_armed: bool,
     show_add_spk: bool,
     new_spk_name: String,
     new_spk_gen: String,
@@ -268,12 +269,13 @@ impl DubStudioApp {
             selected_id: None,
             selected_speaker: String::new(),
             spk_search: String::new(),
-            spk_merge_from: String::new(),
             spk_merge_into: String::new(),
             grp_merge_from: String::new(),
             grp_merge_into: String::new(),
             spk_filter_lines: false,
             s3_tab: 0,
+            merge_search: String::new(),
+            spk_merge_armed: false,
             show_add_spk: false,
             new_spk_name: String::new(),
             new_spk_gen: "unknown".to_owned(),
@@ -767,6 +769,23 @@ impl DubStudioApp {
                 }
             }
             "groups-merged" => {
+                if !self.project.is_empty() {
+                    self.run_op(
+                        json!({ "op": "script", "project": self.project.clone() }),
+                        ctx,
+                    );
+                }
+            }
+            "speakers-merged" => {
+                // Live update: reload speakers_info + lines from the saved project so
+                // merged ids disappear immediately without reopening the project.
+                self.spk_merge_armed = false;
+                self.spk_merge_into.clear();
+                if let Some(dst) = v.get("into").and_then(|x| x.as_str()) {
+                    if !dst.is_empty() {
+                        self.selected_speaker = dst.to_owned();
+                    }
+                }
                 if !self.project.is_empty() {
                     self.run_op(
                         json!({ "op": "script", "project": self.project.clone() }),
@@ -2755,6 +2774,17 @@ impl DubStudioApp {
 
     // ===================================================================== STAGE 3
     fn render_stage_3(&mut self, ui: &mut Ui, t: &Tokens, ctx: &egui::Context) {
+        // ONE page scroll for the whole stage (header, tabs, roster/editor/lines).
+        egui::ScrollArea::vertical()
+            .id_salt(("stage3_page_scroll", &self.project))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.render_stage_3_inner(ui, t, ctx);
+                ui.add_space(24.0);
+            });
+    }
+
+    fn render_stage_3_inner(&mut self, ui: &mut Ui, t: &Tokens, ctx: &egui::Context) {
         let spk_keys = self.all_speaker_codes();
         let candidate_faces = load_candidate_faces(&self.project);
         ui.horizontal_wrapped(|ui| {
@@ -2773,6 +2803,11 @@ impl DubStudioApp {
                 }
                 if !self.project.is_empty() && ui.button("3. Find Faces").clicked() {
                     self.run_op(json!({ "op": "faces", "project": self.project.clone() }), ctx);
+                }
+                if !self.project.is_empty()
+                    && ui.button("Refresh").on_hover_text("Reload cast, faces and lines from the project").clicked()
+                {
+                    self.run_op(json!({ "op": "script", "project": self.project.clone() }), ctx);
                 }
             });
         });
@@ -2817,7 +2852,7 @@ impl DubStudioApp {
             });
         });
 
-        // Stage 3 has two views so the face picker/editor gets the whole pane.
+        // Stage 3 has three views: cast/lines, speaker editor & faces, merge workflow.
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if toggle_btn(ui, t, self.s3_tab == 0, "Cast & Lines").clicked() {
@@ -2826,14 +2861,19 @@ impl DubStudioApp {
             if toggle_btn(ui, t, self.s3_tab == 1, "Speaker Editor & Faces").clicked() {
                 self.s3_tab = 1;
             }
-            let hint = if self.s3_tab == 0 {
-                "Roster of every speaker, then assigned speakers per line"
-            } else {
-                "Large face picker, voice source and speaker settings"
+            if toggle_btn(ui, t, self.s3_tab == 2, "Merge Speakers").clicked() {
+                self.s3_tab = 2;
+            }
+            let hint = match self.s3_tab {
+                0 => "Roster of every speaker, then assigned speakers per line",
+                1 => "Large face picker, voice source and speaker settings",
+                _ => "Consolidate duplicate speaker IDs for the same character",
             };
             ui.label(RichText::new(hint).small().color(t.muted));
         });
 
+        // Roster belongs to Cast & Lines; editor/merge tabs get the page to themselves.
+        if self.s3_tab == 0 {
         // Visible cast roster: every speaker with their face. Click a face card to select/edit.
         let roster_clicked = egui::Frame::NONE
             .fill(t.panel)
@@ -2909,94 +2949,17 @@ impl DubStudioApp {
             // Selecting a card for viewing/editing must not silently retarget a merge.
             self.selected_speaker = s;
         }
+        } // s3_tab == 0 (Cast & Lines)
 
-        // Prominent speaker merge: choose any source and target by name/code.
-        if spk_keys.len() > 1 {
-            let cur_sel = self.selected_speaker.clone();
-            if self.spk_merge_from.is_empty() || !spk_keys.contains(&self.spk_merge_from) {
-                self.spk_merge_from = if !cur_sel.is_empty() && spk_keys.contains(&cur_sel) {
-                    cur_sel
-                } else {
-                    spk_keys[0].clone()
-                };
-            }
-            let mut merge_req: Option<(String, String)> = None;
-            egui::Frame::NONE
-                .fill(t.chip)
-                .stroke(Stroke::new(1.0, t.line))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    let mw = (ui.available_width() - 2.0).max(280.0);
-                    ui.set_width(mw);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(bold_text("MERGE SPEAKERS", 12.0).color(t.ink));
-                        ui.label(RichText::new("Same person split into two IDs? Move every line into the target ID.").small().color(t.muted));
-                    });
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let from = self.spk_merge_from.clone();
-                        let from_face = speaker_avatar_path(&self.speakers_info, &candidate_faces, &from);
-                        speaker_face_image(ui, &from_face, &from, 26.0, t);
-                        let from_lbl = speaker_label(&from, &self.speakers_info);
-                        bounded_combo(ui, "s3_merge_from", 190.0, &from_lbl, |ui| {
-                            for o in &spk_keys {
-                                ui.selectable_value(
-                                    &mut self.spk_merge_from,
-                                    o.clone(),
-                                    speaker_label(o, &self.speakers_info),
-                                );
-                            }
-                        });
-                        if self.spk_merge_into == self.spk_merge_from
-                            || self.spk_merge_into.is_empty()
-                            || !spk_keys.contains(&self.spk_merge_into)
-                        {
-                            if let Some(alt) = spk_keys.iter().find(|x| **x != self.spk_merge_from) {
-                                self.spk_merge_into = alt.clone();
-                            }
-                        }
-                        ui.label(RichText::new("into").small().color(t.muted));
-                        let into = self.spk_merge_into.clone();
-                        let into_face = speaker_avatar_path(&self.speakers_info, &candidate_faces, &into);
-                        speaker_face_image(ui, &into_face, &into, 26.0, t);
-                        let into_lbl = speaker_label(&into, &self.speakers_info);
-                        bounded_combo(ui, "s3_merge_into", 190.0, &into_lbl, |ui| {
-                            for o in &spk_keys {
-                                if *o != self.spk_merge_from {
-                                    ui.selectable_value(
-                                        &mut self.spk_merge_into,
-                                        o.clone(),
-                                        speaker_label(o, &self.speakers_info),
-                                    );
-                                }
-                            }
-                        });
-                        let f = self.spk_merge_from.clone();
-                        let i = self.spk_merge_into.clone();
-                        if f != i && ui.button(format!("Merge {f} into {i}")).clicked() {
-                            merge_req = Some((f, i));
-                        }
-                    });
-                });
-            if let Some((from, into)) = merge_req {
-                self.selected_speaker = into.clone();
-                self.spk_merge_from = into.clone();
-                self.run_op(
-                    json!({ "op": "merge_speakers", "project": self.project.clone(),
-                            "from": from, "into": into }),
-                    ctx,
-                );
-            }
+        if self.s3_tab == 2 {
+            self.render_merge_speakers_tab(ui, t, ctx, &spk_keys, &candidate_faces);
+            return;
         }
 
         let k = self.selected_speaker.clone();
 
         // Everything below through the editor is the dedicated Speaker Editor tab.
         if self.s3_tab == 1 {
-        egui::ScrollArea::vertical()
-            .id_salt("s3_speaker_editor_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
         // Large selected-speaker face + face actions.
         if !self.selected_speaker.is_empty() && !self.project.is_empty() {
             let spk = self.selected_speaker.clone();
@@ -3061,6 +3024,15 @@ impl DubStudioApp {
                                             );
                                         }
                                     }
+                                }
+                                if ui
+                                    .button("Merge this speaker into another…")
+                                    .on_hover_text("Open the Merge Speakers workflow with this speaker as the source")
+                                    .clicked()
+                                {
+                                    self.s3_tab = 2;
+                                    self.spk_merge_into.clear();
+                                    self.spk_merge_armed = false;
                                 }
                             });
                         });
@@ -3476,7 +3448,6 @@ impl DubStudioApp {
                 });
             });
         }
-        }); // s3 speaker editor ScrollArea
 
         ui.add_space(6.0);
         return;
@@ -3509,11 +3480,7 @@ impl DubStudioApp {
                 });
             });
 
-        egui::ScrollArea::vertical()
-            .id_salt(("stage_scroll", &self.project, 3usize))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for line in &self.lines {
+        for line in &self.lines {
                     if self.spk_filter_lines && !k.is_empty() && line.speaker != k {
                         continue;
                     }
@@ -3555,7 +3522,6 @@ impl DubStudioApp {
                     }
                     ui.add_space(1.0);
                 }
-            });
 
         if let Some((lid, sp)) = change_spk {
             self.run_op(json!({ "op": "update_segment", "project": self.project, "line_id": lid, "speaker": sp }), ctx);
@@ -3564,6 +3530,250 @@ impl DubStudioApp {
             self.preview_segment(&id, Some(MonMode::Orig), ctx);
         } else if let Some(id) = click_id {
             self.select_segment(&id, true, ctx);
+        }
+    }
+
+    /// Dedicated visual merge workflow: click a target face card, review, confirm.
+    fn render_merge_speakers_tab(
+        &mut self,
+        ui: &mut Ui,
+        t: &Tokens,
+        ctx: &egui::Context,
+        spk_keys: &[String],
+        candidate_faces: &BTreeMap<String, String>,
+    ) {
+        if spk_keys.len() <= 1 {
+            ui.add_space(12.0);
+            ui.label(RichText::new("At least two speakers are needed to merge.").small().color(t.muted));
+            return;
+        }
+        if self.selected_speaker.is_empty() || !spk_keys.contains(&self.selected_speaker) {
+            self.selected_speaker = spk_keys[0].clone();
+        }
+        if self.spk_merge_into == self.selected_speaker || !spk_keys.contains(&self.spk_merge_into) {
+            self.spk_merge_into.clear();
+            self.spk_merge_armed = false;
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Diarization split the same character into two IDs? Move every line from the duplicate into the speaker you KEEP. The removed ID is deleted.",
+            )
+            .small()
+            .color(t.muted),
+        );
+        ui.add_space(6.0);
+
+        // STEP 1 — source speaker (the one that gets removed).
+        let src = self.selected_speaker.clone();
+        let src_lines = self.lines.iter().filter(|l| l.speaker == src).count();
+        let src_face = speaker_avatar_path(&self.speakers_info, candidate_faces, &src);
+        let mut source_changed = false;
+        egui::Frame::NONE
+            .fill(t.panel)
+            .stroke(Stroke::new(1.0, t.line))
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width((ui.available_width() - 2.0).max(280.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(bold_text("1 · MERGE AWAY", 12.5).color(t.ink));
+                    ui.label(RichText::new("source speaker that will be removed").small().color(t.muted));
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    speaker_face_image(ui, &src_face, &src, 72.0, t);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(bold_text(&speaker_label(&src, &self.speakers_info), 13.0).color(t.ink));
+                        ui.label(
+                            RichText::new(format!("{src} · {src_lines} lines · this ID will be removed"))
+                                .small()
+                                .color(t.danger),
+                        );
+                        ui.add_space(4.0);
+                        let cur_lbl = speaker_label(&src, &self.speakers_info);
+                        bounded_combo(ui, "s3_merge_source", 320.0, &cur_lbl, |ui| {
+                            for s in spk_keys {
+                                if ui
+                                    .selectable_value(&mut self.selected_speaker, s.clone(), speaker_label(s, &self.speakers_info))
+                                    .clicked()
+                                    && *s != src
+                                {
+                                    source_changed = true;
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        if source_changed {
+            self.spk_merge_into.clear();
+            self.spk_merge_armed = false;
+        }
+        let src = self.selected_speaker.clone();
+        let src_lines = self.lines.iter().filter(|l| l.speaker == src).count();
+        let src_face = speaker_avatar_path(&self.speakers_info, candidate_faces, &src);
+
+        // STEP 2 — target speaker, chosen by clicking a large face card.
+        ui.add_space(10.0);
+        let mut picked_target: Option<String> = None;
+        egui::Frame::NONE
+            .fill(t.panel)
+            .stroke(Stroke::new(1.0, t.line))
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                let tw = (ui.available_width() - 2.0).max(280.0);
+                ui.set_width(tw);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(bold_text("2 · KEEP THIS SPEAKER", 12.5).color(t.ink));
+                    ui.label(RichText::new("click the target face card · its name, face and voice settings stay").small().color(t.muted));
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(TextEdit::singleline(&mut self.merge_search).desired_width(240.0).hint_text("Search target speaker..."));
+                    if !self.merge_search.is_empty() && ui.button("Clear").clicked() {
+                        self.merge_search.clear();
+                    }
+                });
+                ui.add_space(6.0);
+                let mq = self.merge_search.trim().to_ascii_lowercase();
+                let targets: Vec<&String> = spk_keys
+                    .iter()
+                    .filter(|s| **s != src && (mq.is_empty() || speaker_label(s, &self.speakers_info).to_ascii_lowercase().contains(&mq)))
+                    .collect();
+                if targets.is_empty() {
+                    ui.label(RichText::new("No speaker matches that search.").small().color(t.muted));
+                }
+                let per_row = (((tw - 4.0 + 8.0) / (206.0 + 8.0)).floor() as usize).max(1);
+                for chunk in targets.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for s in chunk {
+                            let info = self.speakers_info.get(*s);
+                            let sel = self.spk_merge_into == **s;
+                            let face = speaker_avatar_path(&self.speakers_info, candidate_faces, s);
+                            let cnt = self.lines.iter().filter(|l| l.speaker == **s).count();
+                            let cnt = if cnt > 0 { cnt } else { info.map(|i| i.segments).unwrap_or(0) };
+                            let base = match info {
+                                Some(i) if !i.name.trim().is_empty() => format!("{} · {}", i.name.trim(), s),
+                                _ => s.to_string(),
+                            };
+                            let gender = info.map(|i| i.gender.as_str()).unwrap_or("");
+                            let meta = if gender.is_empty() || gender == "unknown" {
+                                format!("{cnt} lines · keep")
+                            } else {
+                                format!("{cnt} lines · {gender}")
+                            };
+                            let card = egui::Frame::NONE
+                                .fill(if sel { t.chip } else { t.panel })
+                                .stroke(Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { t.line_strong } else { t.line }))
+                                .inner_margin(Margin::symmetric(7, 6))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(190.0);
+                                    ui.set_max_width(190.0);
+                                    ui.horizontal(|ui| {
+                                        speaker_face_image(ui, &face, s, 48.0, t);
+                                        ui.vertical(|ui| {
+                                            ui.add(egui::Label::new(bold_text(&base, 12.0).color(t.ink)).truncate());
+                                            ui.label(RichText::new(&meta).small().color(if sel { t.ink } else { t.muted }));
+                                        });
+                                    });
+                                });
+                            let resp = ui
+                                .interact(card.response.rect, ui.scope_id().with(("s3_merge_target_card", *s)), Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                picked_target = Some((*s).clone());
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        if let Some(p) = picked_target {
+            if p != src && self.spk_merge_into != p {
+                self.spk_merge_into = p;
+                self.spk_merge_armed = false;
+            }
+        }
+
+        // STEP 3 — review the pair and explicitly confirm.
+        if !self.spk_merge_into.is_empty() && self.spk_merge_into != src {
+            let dst = self.spk_merge_into.clone();
+            if spk_keys.contains(&dst) {
+                let dst_lines = self.lines.iter().filter(|l| l.speaker == dst).count();
+                let dst_face = speaker_avatar_path(&self.speakers_info, candidate_faces, &dst);
+                let armed = self.spk_merge_armed;
+                let mut do_merge = false;
+                ui.add_space(10.0);
+                egui::Frame::NONE
+                    .fill(t.chip)
+                    .stroke(Stroke::new(if armed { 2.0 } else { 1.0 }, if armed { t.danger_border } else { t.line }))
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width((ui.available_width() - 2.0).max(280.0));
+                        ui.label(bold_text("3 · REVIEW & CONFIRM", 12.5).color(t.ink));
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            speaker_face_image(ui, &src_face, &src, 64.0, t);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("MERGE AWAY").small().color(t.danger));
+                                ui.label(bold_text(&speaker_label(&src, &self.speakers_info), 12.5).color(t.ink));
+                                ui.label(RichText::new(format!("{src} · {src_lines} lines")).small().color(t.muted));
+                            });
+                            ui.label(bold_text("→", 22.0).color(t.muted));
+                            speaker_face_image(ui, &dst_face, &dst, 64.0, t);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("KEEP").small().color(t.muted));
+                                ui.label(bold_text(&speaker_label(&dst, &self.speakers_info), 12.5).color(t.ink));
+                                ui.label(RichText::new(format!("{dst} · {dst_lines} lines → {}", dst_lines + src_lines)).small().color(t.muted));
+                            });
+                        });
+                        ui.add_space(6.0);
+                        if !armed {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Review: all {src_lines} line(s) move from {src} into {dst}. {src} is removed; {dst}'s name, face and voice settings stay."
+                                ))
+                                .small()
+                                .color(t.muted),
+                            );
+                            ui.add_space(4.0);
+                            if primary_btn(ui, t, &format!("Review merge {src} into {dst}…")).clicked() {
+                                self.spk_merge_armed = true;
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Confirm: remove {src} and move {src_lines} line(s) into {dst}. The interface updates automatically. This cannot be undone."
+                                ))
+                                .color(t.danger),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button(bold_text(&format!("Confirm merge {src} → {dst}"), 12.5).color(t.danger)).clicked() {
+                                    do_merge = true;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    self.spk_merge_armed = false;
+                                }
+                            });
+                        }
+                    });
+                if do_merge {
+                    self.spk_merge_armed = false;
+                    self.spk_merge_into.clear();
+                    self.selected_speaker = dst.clone();
+                    self.run_op(
+                        json!({ "op": "merge_speakers", "project": self.project.clone(),
+                                "from": src, "into": dst }),
+                        ctx,
+                    );
+                }
+            }
+        } else if self.spk_merge_into.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Select a target face card above to preview the merge.").small().color(t.muted));
         }
     }
 

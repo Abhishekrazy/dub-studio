@@ -277,19 +277,27 @@ Chatterbox Multilingual is older. VoxCPM2 covers Hindi and installs from PyPI.
 ### Speaker faces and face groups
 
 Stage 3 can give every speaker a face, decoded only inside that speaker's own
-lines (no full-video scan). The stage has two tabs so editor and face picker
-get the whole pane:
+lines (no full-video scan). The **whole Stage 3 page is one vertical scroll**
+(header, Refresh/toolbar, tabs, roster/editor/table), not just a small inner pane.
+The stage has three tabs:
 
 - **Cast & Lines**: a wrapping **Speakers & Faces** roster shows every cast
   member with a 40 px face thumbnail (or an `S#` placeholder when no face was
   found) and line count. Every line in the table shows the assigned speaker's
-  face beside the speaker dropdown. A full-width **Merge Speakers** bar chooses
-  any `from` speaker and `into` target (both with face previews) and moves all
-  lines to the target id.
+  face beside the speaker dropdown.
 - **Speaker Editor & Faces**: large selected-speaker face preview (132 px),
-  capture/file/saved-voice actions, 108 px **Pick a Face for S#** candidate
-  cards (match %), all face groups as a 104 px wrapping grid, face-group merge
-  controls, and name/gender/voice-source/actions for the selected speaker.
+  capture/file/saved-voice actions, a **Merge this speaker into another…**
+  shortcut, 108 px **Pick a Face for S#** candidate cards (match %), all face
+  groups as a 104 px wrapping grid, face-group merge controls, and
+  name/gender/voice-source/actions for the selected speaker.
+- **Merge Speakers** (dedicated workflow): step 1 shows the selected source /
+  removed speaker with face, line count and a source dropdown; step 2 is a
+  searchable grid of target face cards (click the speaker to KEEP); step 3 shows
+  `source → target` with new line total and requires **Review merge …** then
+  **Confirm merge …** (or Cancel). After confirmation the `speakers-merged`
+  event triggers an automatic `script` refresh — the roster, line counts,
+  selected speaker and right dock update live without reopening the project.
+  The top **Refresh** button reloads cast/faces/lines manually at any time.
 
 - **Find Faces** samples up to 16 lines x 5 frames per speaker, detects faces
   (anime LBP cascade, SCRFD fallback) and embeds them with ArcFace.
