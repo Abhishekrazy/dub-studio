@@ -84,6 +84,29 @@ def shutdown_bridge(wait: float = 20.0) -> None:
                 pass
 
 
+def _xtts_python() -> Path:
+    """Launch XTTS through its real base interpreter.
+
+    The uv venv launcher can fail inside the Rust-spawned engine with
+    ``No Python at ...`` when it inherits another venv's PYTHONPATH/VIRTUAL_ENV.
+    Resolve the base Python from pyvenv.cfg and give the child its own clean
+    site-packages path instead.
+    """
+    venv = ROOT / ".venv-xtts"
+    cfg = venv / "pyvenv.cfg"
+    if os.name == "nt" and cfg.is_file():
+        try:
+            for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.strip().lower().startswith("home"):
+                    home = line.split("=", 1)[1].strip().strip('"')
+                    cand = Path(home) / "python.exe"
+                    if cand.is_file():
+                        return cand
+        except Exception:  # noqa: BLE001
+            pass
+    return VENV_PY
+
+
 class XttsTTS:
     """Keeps the bridge alive during a render and releases it afterwards."""
 
@@ -101,15 +124,27 @@ class XttsTTS:
                 "XTTS environment missing: create J:\\Audio8-TTS\\.venv-xtts "
                 "(see README)")
         env = os.environ.copy()
-        env.setdefault("HF_HOME", str(ROOT / "hf-cache"))
-        env.setdefault("HF_HUB_CACHE", str(ROOT / "hf-cache" / "hub"))
+        # Never inherit the main engine venv's paths into the XTTS interpreter.
+        for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"):
+            env.pop(key, None)
+        venv_dir = ROOT / ".venv-xtts"
+        site = (venv_dir / "Lib" / "site-packages") if os.name == "nt" else (venv_dir / "lib" / "python3.12" / "site-packages")
+        scripts = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+        env["VIRTUAL_ENV"] = str(venv_dir)
+        env["PYTHONPATH"] = str(site)
+        env["PATH"] = f"{scripts}{os.pathsep}{env.get('PATH', '')}"
+        env["HF_HOME"] = str(ROOT / "hf-cache")
+        env["HF_HUB_CACHE"] = str(ROOT / "hf-cache" / "hub")
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
         log_dir = ROOT / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / "xtts_bridge.log"
-        with open(log_file, "ab", buffering=0) as logf:
+        py = _xtts_python()
+        with open(log_file, "wb", buffering=0) as logf:
+            logf.write(f"[xtts] launching {py} server={SERVER}\n".encode("utf-8"))
             _BRIDGE_PROC = subprocess.Popen(
-                [str(VENV_PY), str(SERVER), str(PORT)],
+                [str(py), str(SERVER), str(PORT)],
                 cwd=str(ROOT), env=env, stdout=logf, stderr=logf,
                 creationflags=CREATE_NO_WINDOW,
             )

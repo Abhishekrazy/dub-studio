@@ -23,6 +23,8 @@ Focus: **dubbing only** (voice cast, translation fit, emotional/pitch-matched sp
 - **Top menubar → Auto-Dub** (or **Stage 5 → Auto-Dub Episode**), plus MCP tool `auto_dub`.
 - Smart pruning: reuses existing stems, lines, speakers, references and any existing Hindi translations. Runs only missing stages:
   `probe → separate → extract/timing → diarize → analyze_emotion → refs (only if missing) → translate (only missing lines) → render (dub + mix + mux)`.
+- Smart mode also selects **VoxCPM2** when it is installed (needed for emotion style directives, and our Hindi benchmark winner); an explicit `settings.voice_engine` override is applied afterwards.
+- **Failure handling:** a skipped line now includes its actual reason in the progress line (`skipped #11: <error>`). Three consecutive line failures abort with a clear error instead of silently marking the whole episode skipped. The XTTS bridge now launches through the XTTS venv's real base interpreter with a clean isolated env, avoiding `No Python at …` launcher failures when Rust launches the engine.
 - Persists after every stage, closes/unloads each stage's model before the next stage and releases the TTS bridge after render. Failures stop with an explicit `Auto-Dub failed at <stage>: ...` error.
 
 ### Emotion / style matching

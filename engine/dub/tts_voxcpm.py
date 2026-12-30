@@ -97,6 +97,23 @@ def shutdown_bridge(wait: float = 20.0) -> None:
                 pass
 
 
+def _voxcpm_python() -> Path:
+    """Resolve the real base interpreter for the isolated VoxCPM venv."""
+    venv = ROOT / ".venv-voxcpm"
+    cfg = venv / "pyvenv.cfg"
+    if os.name == "nt" and cfg.is_file():
+        try:
+            for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.strip().lower().startswith("home"):
+                    home = line.split("=", 1)[1].strip().strip('"')
+                    cand = Path(home) / "python.exe"
+                    if cand.is_file():
+                        return cand
+        except Exception:  # noqa: BLE001
+            pass
+    return VENV_PY
+
+
 class VoxCPMTTS:
     """Keep the VoxCPM2 bridge alive for a render and release it afterwards."""
 
@@ -116,16 +133,29 @@ class VoxCPMTTS:
                 f"  .venv-voxcpm\\Scripts\\pip install voxcpm"
             )
         env = os.environ.copy()
+        # Isolate from the main engine venv so the VoxCPM venv launcher/deps
+        # never see the wrong PYTHONPATH/VIRTUAL_ENV when Rust spawned the engine.
+        for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"):
+            env.pop(key, None)
+        venv_dir = ROOT / ".venv-voxcpm"
+        site = (venv_dir / "Lib" / "site-packages") if os.name == "nt" else (venv_dir / "lib" / "python3.12" / "site-packages")
+        scripts = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+        env["VIRTUAL_ENV"] = str(venv_dir)
+        env["PYTHONPATH"] = str(site)
+        env["PATH"] = f"{scripts}{os.pathsep}{env.get('PATH', '')}"
         # keep the bridge's multi-GB model files in their own cache next to the others
         env["HF_HOME"] = str(ROOT / "voxcpm-cache")
         env["HF_HUB_CACHE"] = str(ROOT / "voxcpm-cache" / "hub")
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
         log_dir = ROOT / "voxcpm-cache"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / "bridge.log"
-        with open(log_file, "ab", buffering=0) as logf:
+        py = _voxcpm_python()
+        with open(log_file, "wb", buffering=0) as logf:
+            logf.write(f"[voxcpm] launching {py} server={SERVER}\n".encode("utf-8"))
             _BRIDGE_PROC = subprocess.Popen(
-                [str(VENV_PY), str(SERVER), str(PORT)],
+                [str(py), str(SERVER), str(PORT)],
                 cwd=str(ROOT), env=env,
                 stdout=logf, stderr=logf,
                 creationflags=CREATE_NO_WINDOW,

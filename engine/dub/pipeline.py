@@ -1795,6 +1795,7 @@ class Dubber:
         clone_retries = 0
         voice_low = 0
         style_fallbacks = 0
+        error_streak = 0
         style_enabled = bool(getattr(self.settings, "style_match", True)
                              and getattr(self._tts, "supports_style", False))
         clone_check_on = bool(getattr(self.settings, "clone_check", True))
@@ -1967,9 +1968,14 @@ class Dubber:
                 seg.gen_dur = float(sf.info(str(path)).frames / float(sf.info(str(path)).samplerate))
             except Exception as exc:  # noqa: BLE001
                 failures += 1
+                error_streak += 1
                 self.log(f"line #{seg.id} failed: {exc}")
-                _emit_ev(on_event, "line", n, len(todo), f"Cloned {n}/{len(todo)} (skipped #{seg.id})")
+                reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:100]
+                _emit_ev(on_event, "line", n, len(todo), f"Cloned {n}/{len(todo)} (skipped #{seg.id}: {reason})")
+                if error_streak >= 3:
+                    raise RuntimeError(f"{error_streak} consecutive lines failed — engine unavailable? Last error: {reason}") from exc
                 continue
+            error_streak = 0
             seg.status = "ok"
             _emit_ev(
                 on_event,

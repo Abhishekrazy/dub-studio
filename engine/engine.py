@@ -294,6 +294,8 @@ def op_auto_dub(spec: dict) -> int:
         return 1
     dubber, _data = _dubber_for(project)
     if spec.get("smart", True):
+        from dub.config import voxcpm_ready
+
         for k, v in {
             "use_emotion": True,
             "pitch_match": True,
@@ -301,6 +303,10 @@ def op_auto_dub(spec: dict) -> int:
             "clone_check": True,
         }.items():
             setattr(dubber.settings, k, v)
+        # Auto-Dub uses the best installed engine: VoxCPM2 is required for emotion
+        # style directives and is faster/clearer than XTTS on our Hindi benchmark.
+        if voxcpm_ready():
+            dubber.settings.voice_engine = "voxcpm"
     for k, v in (spec.get("settings") or {}).items():
         if hasattr(dubber.settings, k) and v not in (None, ""):
             try:
