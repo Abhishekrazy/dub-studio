@@ -6,6 +6,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import numpy as np
+
 from .config import ffmpeg_exe, ffprobe_exe
 
 
@@ -174,6 +176,26 @@ def time_stretch(src: str | Path, dst: str | Path, factor: float) -> Path:
     _run([
         ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(src), "-filter:a", ",".join(chain), str(dst),
+    ])
+    return dst
+
+
+def pitch_shift(src: str | Path, dst: str | Path, semitones: float) -> Path:
+    """Pitch-shift a clip by semitones while preserving duration and formants.
+
+    Uses ffmpeg's rubberband filter (available in the bundled build). Positive
+    semitones raise pitch; negative lowers it. Used for automatic pitch matching
+    of cloned speech to the original actor's line/reference pitch.
+    """
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    semis = float(np.clip(float(semitones), -12.0, 12.0))
+    ratio = float(2.0 ** (semis / 12.0))
+    _run([
+        ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(src), "-filter:a",
+        f"rubberband=pitch={ratio:.6f}:formant=preserved",
+        "-c:a", "pcm_s16le", str(dst),
     ])
     return dst
 

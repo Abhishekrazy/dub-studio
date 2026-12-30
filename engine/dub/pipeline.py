@@ -47,18 +47,12 @@ from .timeline import (
 )
 
 
-def _f0_hz(path, max_seconds: float = 4.0):
-    """Median pitch of a clip (autocorrelation on 40 ms frames)."""
+def _f0_samples(y, sr: int):
+    """Median pitch (Hz) of an already-loaded mono signal, or None."""
     try:
-        import numpy as np
-        import soundfile as sf
-
-        info = sf.info(str(path))
-        frames = int(min(max_seconds, info.duration) * info.samplerate)
-        audio, sr = sf.read(str(path), dtype="float32", always_2d=True, frames=frames)
-    except Exception:
+        y = np.asarray(y, dtype=np.float32).reshape(-1)
+    except Exception:  # noqa: BLE001
         return None
-    y = audio.mean(axis=1)
     if y.size < sr * 0.15 or float(abs(y).max()) < 1e-4:
         return None
     frame, hop = int(0.04 * sr), int(0.02 * sr)
@@ -76,6 +70,19 @@ def _f0_hz(path, max_seconds: float = 4.0):
         if corr[peak] > 0.3 * corr[0]:
             vals.append(sr / peak)
     return float(sorted(vals)[len(vals) // 2]) if vals else None
+
+
+def _f0_hz(path, max_seconds: float = 4.0):
+    """Median pitch of a clip (autocorrelation on 40 ms frames)."""
+    try:
+        import soundfile as sf
+
+        info = sf.info(str(path))
+        frames = int(min(max_seconds, info.duration) * info.samplerate)
+        audio, sr = sf.read(str(path), dtype="float32", always_2d=True, frames=frames)
+    except Exception:
+        return None
+    return _f0_samples(audio.mean(axis=1), sr)
 
 
 def _clean_translation(text: str, max_chars: int = 220) -> str:
@@ -132,6 +139,9 @@ def _seg_payload(seg: "Segment") -> dict:
         "emotion": seg.emotion or "neutral",
         "reviewed": bool(seg.reviewed),
         "status": seg.status or "",
+        "voice_sim": round(float(getattr(seg, "voice_sim", 0.0) or 0.0), 3),
+        "pitch_shift": round(float(getattr(seg, "pitch_shift", 0.0) or 0.0), 2),
+        "style_prompt": getattr(seg, "style_prompt", "") or "",
     }
 
 
@@ -165,6 +175,12 @@ class Segment:
     dub_start: float | None = None  # manual/arranged dub placement start (defaults to start)
     layer: int = 0             # timeline audio layer (0, 1, 2, ...) for overlapping speakers
     status: str = ""           # "", "queued", "edited", "ok", "error"
+    # automatic quality pass (new, defaults keep older projects loadable)
+    voice_sim: float = 0.0     # WavLM cosine between generated clip and speaker reference
+    pitch_shift: float = 0.0   # semitones applied by the automatic pitch matcher
+    pitch_target_f0: float = 0.0
+    pitch_gen_f0: float = 0.0
+    style_prompt: str = ""     # emotional style directive sent to the TTS engine
 
     @property
     def dur(self) -> float:
@@ -1543,6 +1559,68 @@ class Dubber:
         except Exception:  # noqa: BLE001
             return 0.0
 
+    def _synth(self, text: str, seg, ref, ref_text, temperature=None, style: str | None = None):
+        """Call the active voice engine, forwarding style only if it supports it."""
+        if style and getattr(self._tts, "supports_style", False):
+            try:
+                return self._tts.synthesize(
+                    text, seg.speaker, ref, ref_text, temperature=temperature, style_prompt=style
+                )
+            except TypeError:
+                pass
+        return self._tts.synthesize(text, seg.speaker, ref, ref_text, temperature=temperature)
+
+    def _line_source_f0(self, seg) -> float | None:
+        """Median pitch of the ORIGINAL actor on this line (emotion-aware target)."""
+        if not self._load_vocals():
+            return None
+        try:
+            sr = self._vsr
+            a = max(0, int((seg.start - 0.05) * sr))
+            b = min(self._vmono.size, int((seg.end + 0.05) * sr))
+            if b - a < int(0.25 * sr):
+                return None
+            clip = self._vmono[a:b]
+            if clip.size > sr * 4:
+                mid = clip.size // 2
+                clip = clip[mid - sr * 2: mid + sr * 2]
+            return _f0_samples(clip, sr)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _match_pitch(self, seg, clip: Path, fit_dir: Path) -> Path:
+        """Shift a generated clip's median pitch toward the original actor's pitch."""
+        seg.pitch_shift = 0.0
+        if not bool(getattr(self.settings, "pitch_match", True)):
+            return clip
+        target = self._line_source_f0(seg)
+        if not target:
+            info = self.speakers.get(seg.speaker)
+            ref = info.reference if info else None
+            if ref:
+                target = _f0_hz(str(ref))
+        gen = _f0_hz(str(clip))
+        seg.pitch_target_f0 = round(float(target or 0.0), 1)
+        seg.pitch_gen_f0 = round(float(gen or 0.0), 1)
+        if not target or not gen or gen <= 0 or target <= 0:
+            return clip
+        import math
+
+        semi = 12.0 * math.log2(float(target) / float(gen))
+        if abs(semi) < 0.30:
+            return clip
+        maxs = float(getattr(self.settings, "pitch_match_max_semitones", 3.0) or 3.0)
+        semi = float(np.clip(semi, -abs(maxs), abs(maxs)))
+        dst = fit_dir / f"pitch_{clip.stem}.wav"
+        try:
+            media.pitch_shift(clip, dst, semi)
+            if dst.is_file() and dst.stat().st_size > 100:
+                seg.pitch_shift = round(semi, 2)
+                return dst
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"pitch match skipped for line #{seg.id}: {exc}")
+        return clip
+
     VOICE_SHIFT = {"female": 3.0, "male": -3.0, "girl": 5.0, "boy": 5.0, "elderly": -1.0}
 
     def _voiced_reference(self, ref_path, voice_type: str):
@@ -1581,6 +1659,13 @@ class Dubber:
         voice_type = (getattr(info, "voice_type", "auto") if info else "auto") or "auto"
         if voice_type != "auto":
             ref = self._voiced_reference(ref, voice_type)
+        style = getattr(seg, "style_prompt", "") or None
+        if style and getattr(self._tts, "supports_style", False):
+            try:
+                return self._tts.synthesize(text, seg.speaker, ref, ref_text,
+                                            style_prompt=style)
+            except TypeError:
+                pass
         return self._tts.synthesize(text, seg.speaker, ref, ref_text)
 
     def _line_reference(self, seg: Segment) -> tuple[str | None, str | None]:
@@ -1707,6 +1792,13 @@ class Dubber:
         voice_fallbacks = 0
         auto_swaps = 0
         reused = 0
+        clone_retries = 0
+        voice_low = 0
+        style_fallbacks = 0
+        style_enabled = bool(getattr(self.settings, "style_match", True)
+                             and getattr(self._tts, "supports_style", False))
+        clone_check_on = bool(getattr(self.settings, "clone_check", True))
+        from .emotions import style_prompt_for as _style_for
         for n, seg in enumerate(todo, 1):
             info = self.speakers.get(seg.speaker) or self.speakers.get("S1")
             ref = info.reference if info else None
@@ -1720,6 +1812,7 @@ class Dubber:
                     ref = emo_ref["reference"]
                     ref_text = emo_ref["reference_text"]
                 temp, _rate = params_for(seg.emotion, self.settings.tts_temperature)
+            style = _style_for(seg.emotion) if style_enabled else ""
             vp = (getattr(info, "voice_profile", "") if info else "") or ""
             if vp:
                 from .config import ROOT
@@ -1743,12 +1836,14 @@ class Dubber:
             # reuse a clip from an earlier render when the words did not change
             reuse = bool(getattr(self.settings, "reuse_clips", True))
             if reuse and seg.gen_path and Path(seg.gen_path).is_file() \
-                    and seg.gen_text == seg.hi_text:
+                    and seg.gen_text == seg.hi_text \
+                    and (getattr(seg, "style_prompt", "") or "") == style \
+                    and (not clone_check_on or float(getattr(seg, "voice_sim", 0.0) or 0.0) > 0):
                 reused += 1
                 _emit_ev(on_event, "line", n, len(todo), f"Cloned {n}/{len(todo)} (cached #{seg.id})")
                 continue
             try:
-                path = self._tts.synthesize(seg.hi_text, seg.speaker, ref, ref_text, temperature=temp)
+                path = self._synth(seg.hi_text, seg, ref, ref_text, temperature=temp, style=style or None)
                 # guard: an emotion voice must still sound like this character. If the clone
                 # drifts to a different voice, fall back to the character's main reference.
                 guard = float(getattr(self.settings, "voice_guard", 0.40))
@@ -1766,9 +1861,9 @@ class Dubber:
                             if sim < guard:
                                 fallback_ref = info.reference if info else None
                                 fallback_txt = info.reference_text if info else None
-                                path = self._tts.synthesize(
-                                    seg.hi_text, seg.speaker, fallback_ref, fallback_txt,
-                                    temperature=temp,
+                                path = self._synth(
+                                    seg.hi_text, seg, fallback_ref, fallback_txt,
+                                    temperature=temp, style=style or None,
                                 )
                                 voice_fallbacks += 1
                                 seg.method = f"{seg.method}+voice_fallback"
@@ -1779,8 +1874,9 @@ class Dubber:
                     fb = info.reference if info else None
                     if fb and fb != ref:
                         try:
-                            alt = self._tts.synthesize(seg.hi_text, seg.speaker, fb,
-                                                       info.reference_text, temperature=temp)
+                            alt = self._synth(seg.hi_text, seg, fb,
+                                              info.reference_text, temperature=temp,
+                                              style=style or None)
                             alt_f0 = _f0_hz(str(alt))
                             if alt_f0 and alt_f0 > gen_f0 * 1.15:
                                 path = alt
@@ -1805,8 +1901,9 @@ class Dubber:
                             line_ref, line_txt = self._line_reference(seg)
                             if line_ref:
                                 try:
-                                    path = self._tts.synthesize(
-                                        seg.hi_text, seg.speaker, line_ref, line_txt, temperature=temp
+                                    path = self._synth(
+                                        seg.hi_text, seg, line_ref, line_txt,
+                                        temperature=temp, style=style or None,
                                     )
                                     seg.gen_path = str(path)
                                     seg.gen_dur = float(
@@ -1816,6 +1913,58 @@ class Dubber:
                                     seg.method = f"{seg.method}+line_voice"
                                 except Exception:  # noqa: BLE001
                                     pass
+                # Style stability guard: an emotional style directive can occasionally
+                # make VoxCPM2 run away (e.g. surprised on a short Hindi exclamation).
+                # If the styled clip is far outside the original slot, retry neutral.
+                if style:
+                    try:
+                        gd = sf.info(str(path)).frames / float(sf.info(str(path)).samplerate)
+                        slot_d = max(0.3, float(seg.end - seg.start))
+                        if gd > max(slot_d * 2.2, slot_d + 2.5) or gd < 0.20:
+                            alt = self._synth(seg.hi_text, seg, ref, ref_text, temperature=temp, style=None)
+                            ad = sf.info(str(alt)).frames / float(sf.info(str(alt)).samplerate)
+                            if ad and ad < gd * 0.85:
+                                path, style = alt, ""
+                                style_fallbacks += 1
+                                seg.method = f"{seg.method}+style_fallback"
+                                self.log(f"line #{seg.id}: style ran {gd:.1f}s for a {slot_d:.1f}s slot -> neutral retry {ad:.1f}s")
+                    except Exception:  # noqa: BLE001
+                        pass
+                # Automatic voice-cloning check: compare the generated line with the
+                # speaker's WavLM anchor. Retry once with the main speaker reference
+                # (and neutral style) if the clone drifted or the style changed timbre.
+                if clone_check_on:
+                    anchor = self._anchor_for(seg.speaker)
+                    if anchor is not None:
+                        try:
+                            sim = self._similarity_to(path, anchor)
+                            threshold = float(getattr(self.settings, "clone_check_threshold", 0.50) or 0.50)
+                            if sim < threshold:
+                                fb = info.reference if info else None
+                                if fb and fb != ref:
+                                    alt = self._synth(
+                                        seg.hi_text, seg, fb, info.reference_text,
+                                        temperature=temp, style=None,
+                                    )
+                                    sim2 = self._similarity_to(alt, anchor)
+                                    if sim2 > sim:
+                                        path, sim = alt, sim2
+                                        style = ""
+                                        seg.style_prompt = ""
+                                        seg.method = f"{seg.method}+clone_retry"
+                                        clone_retries += 1
+                            seg.voice_sim = round(float(sim), 3)
+                            if sim < threshold:
+                                voice_low += 1
+                                seg.method = f"{seg.method}+low_voice({sim:.2f})"
+                                self.log(f"line #{seg.id}: voice similarity {sim:.2f} below {threshold:.2f} — review this line")
+                        except Exception as exc:  # noqa: BLE001
+                            self.log(f"clone check skipped for line #{seg.id}: {exc}")
+                seg.style_prompt = style or ""
+                seg.gen_path = str(path)
+                seg.raw_gen_path = str(path)
+                seg.gen_text = seg.hi_text
+                seg.gen_dur = float(sf.info(str(path)).frames / float(sf.info(str(path)).samplerate))
             except Exception as exc:  # noqa: BLE001
                 failures += 1
                 self.log(f"line #{seg.id} failed: {exc}")
@@ -1851,6 +2000,13 @@ class Dubber:
                 f"{auto_swaps}/{len(todo)} line(s) did not match the actor -> re-cloned from that "
                 f"line's own audio (auto voice mode)"
             )
+        if style_fallbacks:
+            self.log(f"style stability guard: {style_fallbacks} line(s) fell back to neutral delivery")
+        if clone_check_on:
+            self.log(
+                f"voice-clone check: {clone_retries} line(s) re-cloned with the main speaker ref; "
+                f"{voice_low} line(s) remain below {float(getattr(self.settings, 'clone_check_threshold', 0.50) or 0.50):.2f} (marked for review)"
+            )
 
         # ---------------------------------------------------------- timing fit
         # Goal: the Hindi line should start and end with the Japanese line, so the
@@ -1870,6 +2026,8 @@ class Dubber:
 
         tail_pad = float(getattr(self.settings, "tail_pad", 0.18) or 0.0)
         plan = []
+        pitch_count = 0
+        pitch_total = 0.0
         for i, seg in enumerate(ordered):
             slot_start = seg.start
             next_start = ordered[i + 1].start if i + 1 < len(ordered) else (offset + total)
@@ -1881,14 +2039,28 @@ class Dubber:
                 _t, emo_rate = _params_for(seg.emotion, self.settings.tts_temperature)
                 target = target / emo_rate
             trimmed = trim_silence(Path(seg.gen_path), fit_dir / f"trim_{Path(seg.gen_path).stem}.wav")
+            # Automatic pitch match to the original actor's pitch for this line.
+            try:
+                matched = self._match_pitch(seg, Path(trimmed), fit_dir)
+                if matched != Path(trimmed):
+                    trimmed = matched
+                    pitch_count += 1
+                    pitch_total += abs(float(seg.pitch_shift or 0.0))
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"pitch match skipped for line #{seg.id}: {exc}")
             if getattr(self.settings, "normalize_audio", True):
                 trimmed = normalize_rms(
-                    trimmed, fit_dir / f"nrm_{Path(seg.gen_path).stem}.wav",
+                    Path(trimmed), fit_dir / f"nrm_{Path(trimmed).stem}.wav",
                     target_db=float(getattr(self.settings, "target_rms_db", -20.0)),
                 )
             dur = sf.info(str(trimmed)).frames / float(sf.info(str(trimmed)).samplerate)
             plan.append({"seg": seg, "clip": trimmed, "dur": dur, "target": target,
                          "slot_start": slot_start})
+        if pitch_count:
+            self.log(f"pitch match: shifted {pitch_count} line(s) toward the actor pitch "
+                     f"(mean {pitch_total / max(1, pitch_count):.2f} semitones, max 3.0)")
+        else:
+            self.log("pitch match: all lines already close to the actor pitch")
 
         # 0) shorten instead of speed up: if a line runs long for its slot, try
         #    fewer words first -- atempo changes the timbre, different words do not
@@ -1913,9 +2085,13 @@ class Dubber:
                     except Exception:  # noqa: BLE001
                         break
                     cand = trim_silence(Path(cand), fit_dir / f"rw_{Path(cand).stem}.wav")
+                    try:
+                        cand = self._match_pitch(seg, Path(cand), fit_dir)
+                    except Exception:  # noqa: BLE001
+                        pass
                     if getattr(self.settings, "normalize_audio", True):
                         cand = normalize_rms(
-                            cand, fit_dir / f"rw_n_{Path(cand).stem}.wav",
+                            Path(cand), fit_dir / f"rw_n_{Path(cand).stem}.wav",
                             target_db=float(getattr(self.settings, "target_rms_db", -20.0)))
                     dur = sf.info(str(cand)).frames / float(sf.info(str(cand)).samplerate)
                     if dur < best_dur - 0.05:

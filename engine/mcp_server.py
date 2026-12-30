@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 from dub.config import DUB_ROOT, ROOT  # noqa: E402
 
 ENGINE = HERE / "engine.py"
-SERVER_VERSION = "0.3.31"
+SERVER_VERSION = "0.3.32"
 PROTOCOL = "2024-11-05"
 SUPPORTED_PROTOCOLS = {PROTOCOL}
 
@@ -107,6 +107,15 @@ TOOLS = [
             "settings": {"type": "object", "description": "Optional overrides passed to the stage (e.g. asr_model, source_lang)"},
         }, ["project", "stage"]),
         "annotations": {"title": "Run pipeline stage", "readOnlyHint": False, "destructiveHint": True},
+    },
+    {
+        "name": "auto_dub",
+        "description": "Smart one-click Auto-Dub for an existing project: reuses stems/lines/speakers/translations, fills missing stages, then renders with automatic emotion style, pitch matching and voice-clone check. Can take many minutes.",
+        "inputSchema": _schema({
+            "project": PROJECT,
+            "settings": {"type": "object", "description": "Optional overrides, e.g. {\"voice_engine\":\"voxcpm\",\"pitch_match\":true,\"use_emotion\":true}"},
+        }, ["project"]),
+        "annotations": {"title": "Auto-Dub episode", "readOnlyHint": False, "destructiveHint": True},
     },
     {
         "name": "open_video",
@@ -290,6 +299,7 @@ def call_tool(name: str, args: dict) -> tuple[str, bool]:
 
     ops = {
         "run_stage": "stage",
+        "auto_dub": "auto_dub",
         "retranslate": "retranslate",
         "update_line": "update_segment",
         "rediarize": "rediarize",
@@ -310,6 +320,11 @@ def call_tool(name: str, args: dict) -> tuple[str, bool]:
                 for k in ("asr_model", "source_lang", "prefer_subs"):
                     if k in args["settings"]:
                         spec[k] = args["settings"][k]
+            timeout = 7200
+        elif name == "auto_dub":
+            spec["project"] = project
+            if isinstance(args.get("settings"), dict):
+                spec["settings"] = args["settings"]
             timeout = 7200
         elif name == "retranslate":
             spec["project"] = project
@@ -368,7 +383,7 @@ def _last(events: list[dict]) -> dict:
 
 def _tail(events: list[dict], n: int = 8) -> list[dict]:
     # keep last progress/done events, cap the payload
-    keep = [e for e in events if e.get("type") in ("stage", "line", "done", "stage-done", "error", "avatars", "groups-merged", "speakers-merged", "avatar", "project-created", "segment-updated")]
+    keep = [e for e in events if e.get("type") in ("stage", "line", "done", "stage-done", "auto-done", "error", "avatars", "groups-merged", "speakers-merged", "avatar", "project-created", "segment-updated")]
     return keep[-n:]
 
 

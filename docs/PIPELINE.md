@@ -270,6 +270,36 @@ No voice model is left pinned after a job:
   after close, with port 7871 closed. Full benchmark close times: VoxCPM2 3.4 s,
   XTTS 2.0 s, Audio8 0.4 s (`docs/BENCHMARK.md`).
 
+### Automatic quality passes (v0.3.32)
+
+- **Auto-Dub:** top-bar **Auto-Dub** / Stage 5 **Auto-Dub Episode** / MCP `auto_dub`
+  calls `op_auto_dub`. It reuses existing stems, lines, speakers, references and
+  Hindi translations; runs only missing stages through `prepare`-equivalent steps,
+  persists after each stage, releases each stage's model, then renders and muxes.
+  `smart=true` turns on `use_emotion`, `pitch_match`, `style_match`, `clone_check`.
+- **Emotion style:** `analyze_emotion` tags lines (`emotions.classify`).
+  VoxCPM2 receives `style_prompt_for(emotion)` as an English parenthesised directive
+  in front of the Hindi text (`dubbing style` supports_style=True). If a styled clip
+  runs wildly beyond its slot (`> max(2.2×slot, slot+2.5s)`) the engine retries once
+  without style and keeps the shorter neutral take.
+- **Pitch matching:** `Dubber._match_pitch` targets the original actor's median F0
+  from `vocals_44k.wav` for that segment (fallback speaker reference). Generated F0
+  from autocorrelation; difference ≥0.3 semitone is shifted with ffmpeg
+  `rubberband=pitch=…:formant=preserved`, capped at ±3 semitones. Fields stored per
+  segment: `pitch_target_f0`, `pitch_gen_f0`, `pitch_shift`. Runs in the render plan
+  and for rewording candidates; `op_line_audio` also applies style + pitch.
+- **Voice-clone check:** after each new line, WavLM cosine to speaker anchor
+  (`wavlm-base-plus-sv`). If below `clone_check_threshold` (0.50), retry once with
+  the main speaker reference and neutral style; keep the retry only if similarity
+  improves; persist `voice_sim` and tag `+low_voice(<score>)` if still low. Stage 5
+  status hover shows voice match, pitch shift and style; low voice status turns red.
+- New settings defaults: `use_emotion=True`, `style_match=True`, `pitch_match=True`,
+  `pitch_match_max_semitones=3.0`, `clone_check=True`, `clone_check_threshold=0.50`.
+  Old projects without these keys inherit defaults; `use_emotion` saved false stays
+  false for manual renders but Auto-Dub's smart mode enables it and persists it.
+- Research, model comparison and further automation roadmap:
+  [AUTOMATION.md](AUTOMATION.md).
+
 Other candidates checked: Qwen3-TTS 0.6B Base lists no Hindi; ZONOS3-Mini (Nov 2026)
 documents installing Transformers from source; IndicF5 is Indic-focused and older;
 Chatterbox Multilingual is older. VoxCPM2 covers Hindi and installs from PyPI.

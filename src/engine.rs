@@ -321,6 +321,12 @@ pub struct SegmentLine {
     pub reviewed: bool,
     #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub voice_sim: f64,
+    #[serde(default)]
+    pub pitch_shift: f64,
+    #[serde(default)]
+    pub style_prompt: String,
 }
 
 fn default_one() -> f64 {

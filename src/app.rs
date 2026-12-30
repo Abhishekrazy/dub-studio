@@ -793,6 +793,15 @@ impl DubStudioApp {
                     );
                 }
             }
+            "auto-done" => {
+                // Reload the finished project so lines show voice-match / pitch / style QA.
+                if !self.project.is_empty() {
+                    self.run_op(
+                        json!({ "op": "script", "project": self.project.clone() }),
+                        ctx,
+                    );
+                }
+            }
             "project-deleted" => {
                 let p = v.get("project").and_then(|x| x.as_str()).unwrap_or("");
                 if self.project == p {
@@ -1731,6 +1740,22 @@ impl eframe::App for DubStudioApp {
                     ui.separator();
                     if menubar_btn(ui, &t, self.show_batch, "Batch").clicked() {
                         self.show_batch = !self.show_batch;
+                    }
+                    if !self.project.is_empty()
+                        && menubar_btn(ui, &t, false, "Auto-Dub")
+                            .on_hover_text("One-click smart dub: reuse existing work, fill missing stages, match pitch/emotion and verify the voice")
+                            .clicked()
+                    {
+                        self.busy = true;
+                        self.prog_pct = 0.0;
+                        self.active_stage = Some("auto_dub".to_owned());
+                        self.stage_activity.clear();
+                        self.stage_activity.push("Auto-Dub starting...".to_owned());
+                        self.pill_text = "Auto-Dub running...".to_owned();
+                        self.run_op(
+                            json!({ "op": "auto_dub", "project": self.project.clone() }),
+                            &ctx,
+                        );
                     }
                     if menubar_btn(ui, &t, self.show_settings, "Settings").clicked() {
                         self.show_settings = !self.show_settings;
@@ -3914,6 +3939,21 @@ impl DubStudioApp {
         ui.horizontal_wrapped(|ui| {
             ui.heading("Stage 5 — Voice-Cloned Hindi Dubbing");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary_btn(ui, t, "Auto-Dub Episode")
+                    .on_hover_text("Smart one-click dub: reuses existing work, fills missing stages, matches pitch/emotion and verifies voice cloning")
+                    .clicked()
+                {
+                    self.busy = true;
+                    self.prog_pct = 0.0;
+                    self.active_stage = Some("auto_dub".to_owned());
+                    self.stage_activity.clear();
+                    self.stage_activity.push("Auto-Dub starting...".to_owned());
+                    self.pill_text = "Auto-Dub running...".to_owned();
+                    self.run_op(
+                        json!({ "op": "auto_dub", "project": self.project.clone() }),
+                        ctx,
+                    );
+                }
                 if primary_btn(ui, t, "Dub All Lines").clicked() {
                     self.run_stage("dubmix", json!({}), ctx);
                 }
@@ -3979,7 +4019,18 @@ impl DubStudioApp {
                                 } else {
                                     "Pending".to_owned()
                                 };
-                                ui.add_sized([100.0, 22.0], egui::Label::new(RichText::new(st).small().color(if line.dub_audio.is_empty() { t.muted } else { t.good })));
+                                let low_voice = line.voice_sim > 0.0 && line.voice_sim < 0.50;
+                                let qa_tip = if line.voice_sim > 0.0 {
+                                    format!(
+                                        "Voice match {:.0}% (WavLM) · pitch shift {:+.2} st · delivery: {}",
+                                        line.voice_sim * 100.0,
+                                        line.pitch_shift,
+                                        if line.style_prompt.is_empty() { "natural" } else { line.style_prompt.as_str() }
+                                    )
+                                } else {
+                                    "No automatic QA metrics yet — run Auto-Dub or Dub".to_owned()
+                                };
+                                ui.add_sized([100.0, 22.0], egui::Label::new(RichText::new(st).small().color(if line.dub_audio.is_empty() { t.muted } else if low_voice { t.danger } else { t.good }))).on_hover_text(qa_tip);
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
                                         if primary_btn(ui, t, "Dub").clicked() {

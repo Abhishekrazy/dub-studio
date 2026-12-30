@@ -121,6 +121,9 @@ def op_script(spec: dict) -> int:
             "emotion": seg.get("emotion") or "neutral",
             "reviewed": bool(seg.get("reviewed")),
             "status": seg.get("status") or "",
+            "voice_sim": round(float(seg.get("voice_sim") or 0.0), 3),
+            "pitch_shift": round(float(seg.get("pitch_shift") or 0.0), 2),
+            "style_prompt": seg.get("style_prompt") or "",
         })
     video = data.get("video") or ""
     dubbed = ""
@@ -276,6 +279,105 @@ def op_dub(spec: dict) -> int:
 
 
 
+def op_auto_dub(spec: dict) -> int:
+    """One-click smart Auto-Dub for an EXISTING project.
+
+    Reuses everything already done (stems, transcript, speakers, references,
+    existing Hindi translations) and only runs missing stages, then renders with
+    automatic emotion style, pitch matching and voice-clone verification on.
+    """
+    import time as _time
+
+    project = spec.get("project") or ""
+    if not project:
+        emit(type="error", msg="auto_dub needs a project")
+        return 1
+    dubber, _data = _dubber_for(project)
+    if spec.get("smart", True):
+        for k, v in {
+            "use_emotion": True,
+            "pitch_match": True,
+            "style_match": True,
+            "clone_check": True,
+        }.items():
+            setattr(dubber.settings, k, v)
+    for k, v in (spec.get("settings") or {}).items():
+        if hasattr(dubber.settings, k) and v not in (None, ""):
+            try:
+                setattr(dubber.settings, k, v)
+            except Exception:  # noqa: BLE001
+                pass
+    if spec.get("skip_mux"):
+        dubber.settings.skip_mux = True
+    if spec.get("preview_seconds"):
+        dubber.settings.limit = float(spec.get("preview_seconds"))
+    dubber.save_project()
+
+    settings = dubber.settings
+    need_probe = not (dubber.work / "source_16k.wav").is_file() or not (dubber.work / "source_44k_stereo.wav").is_file()
+    need_sep = str(getattr(settings, "separator", "demucs")).lower() != "none" and (
+        not (dubber.work / "vocals_44k.wav").is_file() or not (dubber.work / "background_44k.wav").is_file()
+    )
+    need_extract = not bool(dubber.segments)
+    need_speakers = not bool(dubber.speakers)
+    used_speakers = {s.speaker for s in dubber.segments if s.speaker}
+    need_refs = any(
+        not (dubber.speakers.get(spk).reference if dubber.speakers.get(spk) else None)
+        and not (getattr(dubber.speakers.get(spk), "voice_profile", "") if dubber.speakers.get(spk) else "")
+        for spk in used_speakers
+    )
+    need_translate = any((s.src_text or "").strip() and not (s.hi_text or "").strip() for s in dubber.segments)
+
+    steps: list[tuple[str, str]] = []
+    if need_probe:
+        steps.append(("probe", "extract audio + probe"))
+    if need_sep:
+        steps.append(("separate", "separate voices / music"))
+    if need_extract:
+        steps.append(("extract", "read the dialogue"))
+        steps.append(("timing", "refine dialogue timing"))
+    if need_speakers:
+        steps.append(("diarize", "detect speakers"))
+    if settings.use_emotion:
+        steps.append(("emotion", "analyse emotion"))
+    if need_refs:
+        steps.append(("refs", "build reference voices"))
+    if need_translate:
+        steps.append(("translate", "translate remaining lines to Hindi"))
+    steps.append(("render", "dub + mix + mux"))
+
+    emit(type="start", video=str(dubber.video), auto=True, steps=len(steps))
+    method_for = {
+        "probe": "probe_and_demux", "separate": "separate_background",
+        "extract": "extract_text", "timing": "refine_timing",
+        "diarize": "diarize", "emotion": "analyze_emotion",
+        "refs": "build_references", "translate": "translate", "render": "render",
+    }
+    t0 = _time.time()
+    done_steps: list[str] = []
+    for idx, (key, label) in enumerate(steps, 1):
+        emit(type="stage", stage=key, i=idx, n=len(steps), msg=f"Auto-Dub {idx}/{len(steps)} — {label}")
+        try:
+            if key == "render":
+                output = dubber.render(on_event=lambda k, i, n, m, **extra: emit(type=k, i=i, n=n, msg=m, **extra))
+                done_steps.append("render")
+                emit(type="auto-done", output=str(output), steps=done_steps, seconds=round(_time.time() - t0, 1))
+                emit(type="done", output=str(output), auto=True, msg=f"Auto-Dub finished: {Path(output).name}")
+                return 0
+            getattr(dubber, method_for.get(key, key))()
+            done_steps.append(key)
+            # Persist after every stage and release that stage's model before the next one.
+            dubber.save_project()
+            dubber.close()
+            time.sleep(0.5)
+        except Exception as exc:  # noqa: BLE001
+            emit(type="error", msg=f"Auto-Dub failed at {key}: {type(exc).__name__}: {exc}")
+            traceback.print_exc(file=sys.stderr)
+            return 1
+    emit(type="done", output="", auto=True, msg="Auto-Dub finished")
+    return 0
+
+
 def op_batch(spec: dict) -> int:
     """Dub every episode in a folder or glob, one after another."""
     import glob as _glob
@@ -416,17 +518,87 @@ def op_line_audio(spec: dict) -> int:
                 pass
     speed = float(spec.get("speed") or seg.get("speed") or 1.0)
     engine = make_tts(settings, Path(DUB_ROOT / proj) / "line_clips")
-    try:
-        out = engine.synthesize(text, seg.get("speaker") or "S1", ref, "", speed=speed)
-    except TypeError:
-        out = engine.synthesize(text, seg.get("speaker") or "S1", ref, "")
+    from dub.emotions import style_prompt_for
+    from dub.pipeline import _f0_hz, _f0_samples
+    from dub import media as _media
+
+    style = ""
+    if getattr(settings, "style_match", True) and getattr(engine, "supports_style", False):
+        style = style_prompt_for(seg.get("emotion") or "neutral")
+    speaker = seg.get("speaker") or "S1"
+
+    def _say(st):
+        kw = {}
+        if st and getattr(engine, "supports_style", False):
+            kw["style_prompt"] = st
+        try:
+            return engine.synthesize(text, speaker, ref, "", speed=speed, **kw)
+        except TypeError:
+            try:
+                return engine.synthesize(text, speaker, ref, "", speed=speed)
+            except TypeError:
+                return engine.synthesize(text, speaker, ref, "")
+
+    out = _say(style)
+    # Same stability + pitch matching as the full Auto-Dub renderer.
+    if style:
+        try:
+            gd0 = sf.info(str(out)).frames / float(sf.info(str(out)).samplerate)
+            slot_d = max(0.3, float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))
+            if gd0 > max(slot_d * 2.2, slot_d + 2.5) or gd0 < 0.20:
+                alt = _say("")
+                ad = sf.info(str(alt)).frames / float(sf.info(str(alt)).samplerate)
+                if ad and ad < gd0 * 0.85:
+                    out, style = alt, ""
+        except Exception:  # noqa: BLE001
+            pass
+    raw_out = out
+    seg["style_prompt"] = style
+    seg["pitch_shift"] = 0.0
+    if getattr(settings, "pitch_match", True):
+        target_f0 = None
+        try:
+            work_dir = Path(DUB_ROOT / proj)
+            sr = 44100
+            a = max(0, int((float(seg.get("start", 0.0)) - 0.05) * sr))
+            b = int((float(seg.get("end", 0.0)) + 0.05) * sr)
+            for wav_name in ("vocals_44k.wav", "source_44k_stereo.wav"):
+                wav_p = work_dir / wav_name
+                if wav_p.is_file() and b > a:
+                    ww, _wsr = sf.read(str(wav_p), start=a, stop=b, dtype="float32", always_2d=True)
+                    if ww.size:
+                        target_f0 = _f0_samples(ww.mean(axis=1), _wsr)
+                        if target_f0:
+                            break
+        except Exception:  # noqa: BLE001
+            target_f0 = None
+        if not target_f0:
+            target_f0 = _f0_hz(str(ref))
+        gen_f0 = _f0_hz(str(out))
+        if target_f0 and gen_f0 and target_f0 > 0 and gen_f0 > 0:
+            import math
+            semi = 12.0 * math.log2(float(target_f0) / float(gen_f0))
+            if abs(semi) >= 0.30:
+                maxs = float(getattr(settings, "pitch_match_max_semitones", 3.0) or 3.0)
+                semi = max(-maxs, min(maxs, semi))
+                pitch_dst = Path(DUB_ROOT / proj) / "line_clips" / f"{Path(out).stem}_pitch.wav"
+                try:
+                    _media.pitch_shift(out, pitch_dst, semi)
+                    if pitch_dst.is_file():
+                        out = pitch_dst
+                        seg["pitch_shift"] = round(semi, 2)
+                        seg["pitch_target_f0"] = round(float(target_f0), 1)
+                        seg["pitch_gen_f0"] = round(float(gen_f0), 1)
+                except Exception:  # noqa: BLE001
+                    pass
     info = sf.info(str(out))
     gen_dur = round(info.frames / float(info.samplerate), 3)
     seg["hi_text"] = text
     seg["gen_text"] = text
-    seg["raw_gen_path"] = str(out)
+    seg["raw_gen_path"] = str(raw_out)
     seg["gen_path"] = str(out)
     seg["gen_dur"] = gen_dur
+    seg["voice_sim"] = 0.0
     seg["speed"] = round(speed, 3)
     seg["status"] = "ok"
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1583,7 +1755,10 @@ def op_project_meta(spec: dict) -> int:
     if spec.get("language") is not None:
         data["language"] = None if spec["language"] == "auto" else str(spec["language"])
     st = data.setdefault("settings", {})
-    for k in ("source_lang", "hindi_style", "voice_engine", "separator", "asr_model", "bg_gain", "duck_db", "ref_mode"):
+    for k in ("source_lang", "hindi_style", "voice_engine", "separator", "asr_model",
+              "bg_gain", "duck_db", "ref_mode", "use_emotion", "pitch_match",
+              "style_match", "clone_check", "clone_check_threshold",
+              "pitch_match_max_semitones", "auto_speed"):
         if k in spec and spec[k] is not None:
             st[k] = None if (k == "source_lang" and spec[k] == "auto") else spec[k]
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1830,6 +2005,7 @@ def op_merge_face_groups(spec: dict) -> int:
 
 OPS = {
     "dub": op_dub,
+    "auto_dub": op_auto_dub,
     "episodes": op_episodes,
     "script": op_script,
     "models": op_models,

@@ -35,7 +35,8 @@ rust-app/                 <- this repo
 | 4 | Who speaks when | WavLM speaker embeddings + clustering |
 | 5 | Reference clip per character | re-transcribed best clip |
 | 6 | Translate → Hindi | **Hy-MT3**, NLLB-200, or IndicTrans2 (see [docs/PIPELINE.md](docs/PIPELINE.md#translators)) |
-| 7 | Hindi speech | **VoxCPM2 2B** (default when installed, 48 kHz), XTTS-v2 (fallback), or Audio8-TTS 0.6B — zero-shot cloning from the speaker's reference. Models are released from VRAM after the render |
+| 7 | Hindi speech | **VoxCPM2 2B** (default when installed, 48 kHz), XTTS-v2 (fallback), or Audio8-TTS 0.6B — zero-shot cloning + automatic emotion style, pitch matching and voice-clone check. Models are released from VRAM after the render |
+| — | **Auto-Dub** | Top-bar **Auto-Dub** button runs missing stages automatically, then dubs/mixes with all automatic quality features on |
 | 8 | Fit + mix | pitch-preserving time stretch, then mix over the Demucs bed |
 | 9 | Mux | ffmpeg — new audio track over the untouched video |
 
@@ -105,7 +106,7 @@ manage face groups and speakers. No extra packages needed.
 }
 ```
 
-See [docs/MCP.md](docs/MCP.md) for the 16 tools and examples. **Packaging note:** the
+See [docs/MCP.md](docs/MCP.md) for the 17 tools and examples. **Packaging note:** the
 MSI/NSIS installers currently ship only the Rust shell and need an existing engine
 folder/Python venv at the data root. The MCP server is part of that engine folder
 (`rust-app/engine` in a source/dev checkout); it is not installed by the shell-only
@@ -126,8 +127,9 @@ never into your user profile:
 | XTTS-v2 + Vocos | fallback voice engine | 1.9 GB |
 
 Voice-engine benchmark (4 real episode lines, WER + speaker similarity + VRAM):
-[docs/BENCHMARK.md](docs/BENCHMARK.md). TTS and ASR models are released from
-VRAM after each render/preview; bridges also self-exit after 120 s idle.
+[docs/BENCHMARK.md](docs/BENCHMARK.md). Automatic dubbing features, model research
+and next steps: [docs/AUTOMATION.md](docs/AUTOMATION.md). TTS and ASR models are
+released from VRAM after each render/preview; bridges also self-exit after 120 s idle.
 
 ## License
 

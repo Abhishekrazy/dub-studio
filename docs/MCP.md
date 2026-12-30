@@ -51,6 +51,7 @@ installer by itself. See [AUDIT.md](AUDIT.md).
 | `get_face_groups` | face groups from `avatars/groups.json` (ids `G1..`, faces, speaker tags, cover) |
 | `open_video` | create a project from a video (probe + demux only) |
 | `run_stage` | run one pipeline stage: `probe`, `separate`, `extract`, `diarize`, `refs`, `translate`, `emotion`, `dubmix`, `timing`, `mux` |
+| `auto_dub` | one-click smart Auto-Dub for an existing project: fills missing stages, then dubs with automatic emotion style, pitch matching and voice-clone check |
 | `retranslate` | re-translate a project or one line (hi/en), e.g. with `"settings": {"mt_model": "hy-mt3-1.8b"}` |
 | `update_line` | edit `hi_text`, `src_text`, `speaker`, `start`/`end`, `reviewed`, `status` on one line |
 | `rediarize` | re-run speaker diarization (optional `speakers`, `threshold`) |

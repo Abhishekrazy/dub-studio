@@ -100,6 +100,8 @@ def shutdown_bridge(wait: float = 20.0) -> None:
 class VoxCPMTTS:
     """Keep the VoxCPM2 bridge alive for a render and release it afterwards."""
 
+    supports_style = True  # accepts style_prompt="cheerful, smiling, ..." directives
+
     def __init__(self, cache_dir: str | Path, *args, **kwargs):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -163,9 +165,10 @@ class VoxCPMTTS:
             time.sleep(1.0)
         return False
 
-    def _key(self, text: str, ref: str, ref_hash: str, speed: float, mode: str) -> str:
+    def _key(self, text: str, ref: str, ref_hash: str, speed: float, mode: str,
+             style: str = "") -> str:
         h = hashlib.sha1()
-        h.update(f"{MODEL}|{mode}|{CFG_VALUE:.2f}|{TIMESTEPS}|{text}|{speed:.2f}|{ref}|{ref_hash}".encode("utf-8"))
+        h.update(f"{MODEL}|{mode}|{CFG_VALUE:.2f}|{TIMESTEPS}|{style}|{text}|{speed:.2f}|{ref}|{ref_hash}".encode("utf-8"))
         try:
             st = os.stat(ref)
             h.update(f":{st.st_size}:{int(st.st_mtime)}".encode())
@@ -176,18 +179,21 @@ class VoxCPMTTS:
     def synthesize(self, text: str, speaker: str, reference_audio: str | None,
                    reference_text: str | None = None,
                    temperature: float | None = None,
-                   speed: float = 1.0) -> Path:
+                   speed: float = 1.0,
+                   style_prompt: str | None = None) -> Path:
         text = (text or "").strip()
         if not text:
             raise ValueError("empty text")
         if not reference_audio or not Path(reference_audio).is_file():
             raise RuntimeError("VoxCPM2 needs a reference clip for every line")
+        style = " ".join((style_prompt or "").split()).strip().strip("()")
+        styled_text = f"({style}) {text}" if style else text
         spd = max(0.5, min(2.0, float(speed or 1.0)))
         try:
             ref_hash = hashlib.sha1(Path(reference_audio).read_bytes()).hexdigest()
         except OSError as exc:
             raise RuntimeError(f"VoxCPM2 cannot read reference clip: {exc}") from exc
-        key = self._key(text, reference_audio, ref_hash, spd, "refonly")
+        key = self._key(styled_text, reference_audio, ref_hash, spd, "refonly", style=style)
         dst = self.cache_dir / f"{speaker}_voxcpm_{key}.wav"
         if dst.is_file() and dst.stat().st_size > 1000:
             return dst
@@ -202,7 +208,7 @@ class VoxCPMTTS:
         tmp_dir.mkdir(parents=True, exist_ok=True)
         tmp = tmp_dir / f"{speaker}_voxcpm_{key}_{os.getpid()}.wav"
         payload = json.dumps({
-            "text": text, "ref": str(reference_audio), "out": str(tmp), "speed": spd,
+            "text": styled_text, "ref": str(reference_audio), "out": str(tmp), "speed": spd,
             "cfg_value": CFG_VALUE, "inference_timesteps": TIMESTEPS,
         }).encode("utf-8")
         try:

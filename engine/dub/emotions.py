@@ -106,3 +106,31 @@ def describe(emotion: str) -> str:
         "shy": "quiet, halting", "scared": "shaky, fast", "angry": "loud, forceful",
         "sick": "weak, unwell", "neutral": "plain",
     }.get(emotion, "plain")
+
+
+# English style directives for VoxCPM2 Controllable Voice Cloning. They are
+# prepended inside parentheses to the target Hindi text; the reference clip
+# still supplies the timbre. Neutral sends no prefix (the model's natural voice).
+STYLE_PROMPTS = {
+    "happy": "cheerful, smiling, happy tone, slightly faster",
+    "excited": "excited, energetic, fast, bright tone",
+    "proud": "confident, proud, full and steady voice",
+    "curious": "curious, questioning, attentive tone",
+    "surprised": "surprised, sharp, animated tone",
+    "confused": "confused, hesitant, unsure tone",
+    "calm": "calm, soft, gentle and relaxed voice",
+    "bored": "bored, flat, slow and unimpressed tone",
+    "tired": "tired, weary, slow and breathy voice",
+    "sad": "sad, sorrowful, soft and slow voice",
+    "cry": "crying, tearful, breaking voice",
+    "worried": "worried, tense, anxious tone",
+    "shy": "shy, quiet, hesitant and soft voice",
+    "scared": "scared, shaky, frightened and fast voice",
+    "angry": "angry, forceful, loud and intense tone",
+    "sick": "sick, weak, unwell, low-energy voice",
+}
+
+
+def style_prompt_for(emotion: str) -> str:
+    """Return an English VoxCPM2 style directive for an emotion, or ''."""
+    return STYLE_PROMPTS.get((emotion or "neutral").strip().lower(), "")

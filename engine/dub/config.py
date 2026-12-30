@@ -130,6 +130,11 @@ class Settings:
             "voxcpm" if _has_voxcpm else "xtts"
         )
         self.reuse_clips = True         # keep synthesised lines between renders
+        self.pitch_match = True         # auto-shift generated pitch toward the actor/line pitch
+        self.pitch_match_max_semitones = 3.0  # never chipmunk: at most a minor third
+        self.style_match = True         # use emotion-guided VoxCPM2 style prompts
+        self.clone_check = True         # verify every new line against the speaker voice
+        self.clone_check_threshold = 0.50  # WavLM cosine re-clone below this with main speaker ref
         self.fit_by_rewording = True   # shorten the Hindi instead of speeding it up
         self.hindi_style = "everyday"   # standard | everyday | hinglish
         self.fetch_subs = True          # download subtitles when the file has none
@@ -154,7 +159,7 @@ class Settings:
         # | "hy-mt3" / "hy-mt3-1.8b" / "hy-mt3-7b" (Tencent Hy-MT3, 102 languages)
         self.mt_model = os.environ.get("AUDIO8_MT_MODEL", "facebook/nllb-200-distilled-600M")
         # emotion
-        self.use_emotion = False
+        self.use_emotion = True          # tag lines + use emotion guidance automatically
         self.emotion_model = "audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim"
         for k, v in kw.items():
             setattr(self, k, v)

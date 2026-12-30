@@ -55,8 +55,8 @@ how much each gap hurts a real episode. This is a working audit, not marketing.
 10. **No undo/redo stack, project snapshots or crash recovery**, only per-line
     restore for deleted lines. A long render failure loses manual edits unless
     the project file was saved.
-11. **No MCP surface before v0.3.28** (now `engine/mcp_server.py`, 16 tools,
-    stdio). No in-app MCP status/config helper yet; docs only.
+11. **No MCP surface before v0.3.28** (now `engine/mcp_server.py`, 17 tools incl.
+    `auto_dub`, stdio). No in-app MCP status/config helper yet; docs only.
 12. **GPU models were kept pinned after jobs** — fixed in v0.3.29: both TTS
     bridges shut down after each render or 120 s idle, pipeline releases models
     before mux, and engine `finally` unloads Audio8 + CUDA caches.
