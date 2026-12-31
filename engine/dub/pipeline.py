@@ -142,6 +142,7 @@ def _seg_payload(seg: "Segment") -> dict:
         "voice_sim": round(float(getattr(seg, "voice_sim", 0.0) or 0.0), 3),
         "pitch_shift": round(float(getattr(seg, "pitch_shift", 0.0) or 0.0), 2),
         "style_prompt": getattr(seg, "style_prompt", "") or "",
+        "listener_gender": getattr(seg, "listener_gender", "") or "",
     }
 
 
@@ -175,6 +176,7 @@ class Segment:
     dub_start: float | None = None  # manual/arranged dub placement start (defaults to start)
     layer: int = 0             # timeline audio layer (0, 1, 2, ...) for overlapping speakers
     status: str = ""           # "", "queued", "edited", "ok", "error"
+    listener_gender: str = ""   # manual addressee gender ("male"/"female"); empty = auto-infer
     # automatic quality pass (new, defaults keep older projects loadable)
     voice_sim: float = 0.0     # WavLM cosine between generated clip and speaker reference
     pitch_shift: float = 0.0   # semitones applied by the automatic pitch matcher
@@ -1085,7 +1087,8 @@ class Dubber:
     def translate(self, on_event=None) -> None:
         from .translate import Translator, is_hy_mt3, make_translator, nllb_code
 
-        todo = [s for s in self.segments if not _skip_text(s.src_text) and not s.hi_text]
+        force = bool(getattr(self, "_force_translate", False))
+        todo = [s for s in self.segments if not _skip_text(s.src_text) and (force or not s.hi_text)]
         if not todo:
             self.log("nothing to translate")
             return
@@ -1094,6 +1097,27 @@ class Dubber:
                  else self.settings.mt_model)
         if self._translator is None:
             self._translator = make_translator(model, nllb_code(self.lang))
+
+        from .gender import translation_meta
+
+        gender_aware = bool(getattr(self.settings, "gender_aware", True)) and is_hy_mt3(model)
+        index_by_id = {id(s): i for i, s in enumerate(self.segments)}
+
+        def _hy_items(chunk):
+            items = []
+            for s in chunk:
+                meta = translation_meta(self.segments, index_by_id.get(id(s), 0), self.speakers)
+                meta["text"] = s.src_text
+                items.append(meta)
+            return items
+
+        def _translate_with(translator, chunk):
+            if gender_aware and hasattr(translator, "translate_batch_contextual"):
+                return translator.translate_batch_contextual(_hy_items(chunk))
+            return translator.translate_batch([s.src_text for s in chunk])
+
+        if gender_aware:
+            self.log("gender-aware translation: speaker/listener gender context is sent to Hy-MT3")
 
         # anime subtitle tracks mix languages: signs/songs are often still Japanese
         # while the dialogue is English. Translating Japanese with an English code
@@ -1160,7 +1184,7 @@ class Dubber:
             else:
                 for start in range(0, len(rest), chunk_sz):
                     chunk = rest[start:start + chunk_sz]
-                    out = self._translator.translate_batch([s.src_text for s in chunk])
+                    out = _translate_with(self._translator, chunk)
                     for seg, hi in zip(chunk, out):
                         seg.hi_text = _clean_translation(hi)
                     _finalize_chunk(chunk)
@@ -1180,7 +1204,7 @@ class Dubber:
                 )
             for start in range(0, len(jp), 12):
                 chunk = jp[start:start + 12]
-                out = self._translator_jp.translate_batch([s.src_text for s in chunk])
+                out = _translate_with(self._translator_jp, chunk)
                 for seg, hi in zip(chunk, out):
                     seg.hi_text = _clean_translation(hi)
                 _finalize_chunk(chunk)

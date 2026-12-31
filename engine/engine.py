@@ -124,6 +124,7 @@ def op_script(spec: dict) -> int:
             "voice_sim": round(float(seg.get("voice_sim") or 0.0), 3),
             "pitch_shift": round(float(seg.get("pitch_shift") or 0.0), 2),
             "style_prompt": seg.get("style_prompt") or "",
+            "listener_gender": seg.get("listener_gender") or "",
         })
     video = data.get("video") or ""
     dubbed = ""
@@ -307,6 +308,9 @@ def op_auto_dub(spec: dict) -> int:
         # style directives and is faster/clearer than XTTS on our Hindi benchmark.
         if voxcpm_ready():
             dubber.settings.voice_engine = "voxcpm"
+        if (ROOT / "hf-cache" / "hub" / "models--tencent--Hy-MT3-1.8B").is_dir():
+            dubber.settings.mt_model = "hy-mt3-1.8b"
+            dubber.settings.gender_aware = True
     for k, v in (spec.get("settings") or {}).items():
         if hasattr(dubber.settings, k) and v not in (None, ""):
             try:
@@ -317,6 +321,9 @@ def op_auto_dub(spec: dict) -> int:
         dubber.settings.skip_mux = True
     if spec.get("preview_seconds"):
         dubber.settings.limit = float(spec.get("preview_seconds"))
+    retranslate_all = bool(spec.get("retranslate_all", False))
+    stop_before_render = bool(spec.get("stop_before_render", False))
+    dubber._force_translate = retranslate_all
     dubber.save_project()
 
     settings = dubber.settings
@@ -332,7 +339,7 @@ def op_auto_dub(spec: dict) -> int:
         and not (getattr(dubber.speakers.get(spk), "voice_profile", "") if dubber.speakers.get(spk) else "")
         for spk in used_speakers
     )
-    need_translate = any((s.src_text or "").strip() and not (s.hi_text or "").strip() for s in dubber.segments)
+    need_translate = retranslate_all or any((s.src_text or "").strip() and not (s.hi_text or "").strip() for s in dubber.segments)
 
     steps: list[tuple[str, str]] = []
     if need_probe:
@@ -349,8 +356,9 @@ def op_auto_dub(spec: dict) -> int:
     if need_refs:
         steps.append(("refs", "build reference voices"))
     if need_translate:
-        steps.append(("translate", "translate remaining lines to Hindi"))
-    steps.append(("render", "dub + mix + mux"))
+        steps.append(("translate", "translate lines to Hindi" + (" (gender-aware)" if dubber.settings.gender_aware else "")))
+    if not stop_before_render:
+        steps.append(("render", "dub + mix + mux"))
 
     emit(type="start", video=str(dubber.video), auto=True, steps=len(steps))
     method_for = {
@@ -380,6 +388,15 @@ def op_auto_dub(spec: dict) -> int:
             emit(type="error", msg=f"Auto-Dub failed at {key}: {type(exc).__name__}: {exc}")
             traceback.print_exc(file=sys.stderr)
             return 1
+    if stop_before_render:
+        dubber.save_project()
+        missing = sum(1 for s in dubber.segments if (s.src_text or "").strip() and not (s.hi_text or "").strip())
+        emit(type="auto-review", project=project, lines=len(dubber.segments),
+             missing_hindi=missing, steps=done_steps, seconds=round(_time.time() - t0, 1),
+             msg="Translations ready — review/edit in Stage 4, then Auto-Dub to voice them")
+        emit(type="done", output="Review translations, then click Auto-Dub", auto=True,
+             msg="Ready for translation review")
+        return 0
     emit(type="done", output="", auto=True, msg="Auto-Dub finished")
     return 0
 
@@ -608,7 +625,9 @@ def op_line_audio(spec: dict) -> int:
     seg["speed"] = round(speed, 3)
     seg["status"] = "ok"
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    emit(type="line-audio", line_id=line_id, audio=str(out), gen_dur=gen_dur, speed=seg["speed"], msg="generated")
+    emit(type="line-audio", line_id=line_id, audio=str(out), gen_dur=gen_dur, speed=seg["speed"],
+         pitch_shift=seg.get("pitch_shift", 0.0), style_prompt=seg.get("style_prompt", ""),
+         voice_sim=seg.get("voice_sim", 0.0), msg="generated")
     emit(type="done", output=str(out))
     try:
         engine.close()
@@ -797,11 +816,15 @@ def op_retranslate(spec: dict) -> int:
     lang = spec.get("lang_code") or data.get("language") or "ja"
     src_code = nllb_code(lang, default="jpn_Jpan")
 
-    # honour the project's translator choice; Hy-MT3 replaces the NLLB/IndicTrans2 mix
+    # honour project translator choice; spec overrides win
     from dub.config import Settings as _Settings
 
-    mt_model = str((spec.get("settings") or {}).get("mt_model") or _Settings().mt_model)
+    saved_settings = data.get("settings") or {}
+    spec_settings = spec.get("settings") or {}
+    mt_model = str(spec_settings.get("mt_model") or saved_settings.get("mt_model") or _Settings().mt_model)
     use_hy = is_hy_mt3(mt_model)
+    gender_aware = bool(spec_settings.get("gender_aware", saved_settings.get("gender_aware", True)))
+    from dub.gender import translation_meta
 
     targets = [s for s in segments
                if (line_id is None or str(s.get("id")) == str(line_id))]
@@ -826,8 +849,21 @@ def op_retranslate(spec: dict) -> int:
         emit(type="line", i=len(texts), n=len(texts), msg="english done")
     else:
         if use_hy:
-            results = HyMT3Translator(mt_model, src_lang=hy_mt3_lang(src_code),
-                                      tgt_lang="Hindi").translate_batch(texts)
+            hy = HyMT3Translator(mt_model, src_lang=hy_mt3_lang(src_code), tgt_lang="Hindi")
+            if gender_aware:
+                speakers = data.get("speakers") or {}
+                all_segs = data.get("segments") or []
+                idx_by_id = {id(s): i for i, s in enumerate(all_segs)}
+                items = []
+                for s in targets:
+                    meta = translation_meta(all_segs, idx_by_id.get(id(s), 0), speakers)
+                    meta["text"] = (s.get("src_text") or "").strip()
+                    items.append(meta)
+                emit(type="line", i=0, n=len(texts),
+                     msg="gender-aware Hindi translation (speaker + listener context)…")
+                results = hy.translate_batch_contextual(items)
+            else:
+                results = hy.translate_batch(texts)
         else:
             nllb = Translator(src_lang=src_code, tgt_lang="hin_Deva")
             indian = IndicTransTranslator(src_lang="eng_Latn")
@@ -859,7 +895,7 @@ def op_retranslate(spec: dict) -> int:
                     if not options:
                         options = [cand[idx] for cand in candidates]
                     results.append(max(options, key=lambda line: _score(seg_text, line)))
-        style = (spec.get("hindi_style") or "everyday").lower()
+        style = (spec.get("hindi_style") or saved_settings.get("hindi_style") or "everyday").lower()
         if style in ("everyday", "colloquial") and not use_hy:
             results, _changed = colloquial_batch(results)
         for seg, text in zip(targets, results):
@@ -1141,9 +1177,19 @@ def op_update_segment(spec: dict) -> int:
         seg["reviewed"] = bool(spec["reviewed"])
     if "status" in spec and spec["status"] is not None:
         seg["status"] = str(spec["status"])
+    if "listener_gender" in spec:
+        seg["listener_gender"] = str(spec.get("listener_gender") or "")
 
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     emit(type="segment-updated", line_id=line_id, segment=seg)
+    if spec.get("redub"):
+        # Save + re-dub in one action: regenerate this line's clip with the edited
+        # Hindi text, using the same automatic style/pitch pipeline as the preview.
+        return op_line_audio({
+            "project": proj, "line_id": line_id,
+            "hindi": spec.get("hi_text") or seg.get("hi_text") or "",
+            "speed": spec.get("speed") or seg.get("speed") or 1.0,
+        })
     return 0
 
 
@@ -1384,8 +1430,10 @@ def op_extract_segment(spec: dict) -> int:
 
 
 def op_translate_segment(spec: dict) -> int:
-    """Translate a single segment to English and Hindi."""
-    from dub.translate import Translator, make_translator, nllb_code
+    """Translate a single segment to English and Hindi (gender-aware when Hy-MT3 is available)."""
+    from dub.config import Settings
+    from dub.translate import (Translator, HyMT3Translator, hy_mt3_lang, is_hy_mt3,
+                               make_translator, nllb_code)
 
     proj = spec.get("project") or ""
     line_id = str(spec.get("line_id") or "")
@@ -1394,7 +1442,9 @@ def op_translate_segment(spec: dict) -> int:
         emit(type="error", msg=f"no such project: {proj}")
         return 1
     data = json.loads(path.read_text(encoding="utf-8"))
-    seg = next((s for s in data.get("segments") or [] if str(s.get("id")) == line_id), None)
+    all_segs = data.get("segments") or []
+    seg_idx = next((i for i, s in enumerate(all_segs) if str(s.get("id")) == line_id), None)
+    seg = all_segs[seg_idx] if seg_idx is not None else None
     if seg is None:
         emit(type="error", msg=f"line {line_id} not found")
         return 1
@@ -1406,16 +1456,31 @@ def op_translate_segment(spec: dict) -> int:
     seg["src_text"] = src
 
     lang = spec.get("lang") or data.get("language") or "ja"
+    src_code = nllb_code(lang, default="jpn_Jpan")
     emit(type="stage", i=1, n=2, msg=f"translating #{line_id} to English...")
     if lang.startswith("en"):
         seg["en_text"] = src
     else:
-        tr_en = Translator(src_lang=nllb_code(lang, default="jpn_Jpan"), tgt_lang="eng_Latn")
+        tr_en = Translator(src_lang=src_code, tgt_lang="eng_Latn")
         seg["en_text"] = tr_en.translate_batch([src])[0]
 
     emit(type="stage", i=2, n=2, msg=f"translating #{line_id} to Hindi...")
-    tr_hi = make_translator("facebook/nllb-200-distilled-600M", lang)
-    seg["hi_text"] = tr_hi.translate_batch([src])[0]
+    saved_settings = data.get("settings") or {}
+    mt_model = str(saved_settings.get("mt_model") or Settings().mt_model)
+    hy_cached = (ROOT / "hf-cache" / "hub" / "models--tencent--Hy-MT3-1.8B").is_dir()
+    if hy_cached and not is_hy_mt3(mt_model):
+        # Single-line Translate button uses the better gender-aware model when available.
+        mt_model = "hy-mt3-1.8b"
+    if is_hy_mt3(mt_model):
+        from dub.gender import translation_meta
+
+        hy = HyMT3Translator(mt_model, src_lang=hy_mt3_lang(src_code), tgt_lang="Hindi")
+        meta = translation_meta(all_segs, seg_idx, data.get("speakers") or {})
+        meta["text"] = src
+        seg["hi_text"] = hy.translate_batch_contextual([meta])[0]
+    else:
+        tr_hi = make_translator("facebook/nllb-200-distilled-600M", lang)
+        seg["hi_text"] = tr_hi.translate_batch([src])[0]
 
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     emit(type="segment-updated", line_id=line_id, segment=seg, msg="translated")

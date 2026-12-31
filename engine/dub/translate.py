@@ -268,6 +268,33 @@ class HyMT3Translator:
             f"output the translated result without any additional explanation:\n\n{text}"
         )
 
+    def _prompt_contextual(self, meta: dict) -> str:
+        """Prompt with speaker/listener gender so Hindi agreement is correct."""
+        text = (meta.get("text") or "").strip()
+        sg = str(meta.get("speaker_gender") or "")
+        lg = str(meta.get("listener_gender") or "")
+        parts = [
+            f"You are a professional {self.src_lang}-to-{self.tgt_lang} dialogue translator for film dubbing. "
+            f"Translate the following subtitle line into natural conversational {self.tgt_lang} in Devanagari script. "
+            "Output only the translated line, with no explanation or quotes."
+        ]
+        if sg or lg:
+            parts.append(
+                "Dialogue information: "
+                f"SPEAKER (the person saying this line, first person 'I') is {sg or 'of unknown gender'}; "
+                f"LISTENER (the person being addressed as 'you') is {lg or 'of unknown gender'}."
+            )
+            parts.append(
+                "Use correct Hindi grammatical gender agreement. First-person adjectives, participles and verbs "
+                "(about 'I') must agree with the SPEAKER's gender: a female speaker says 'मैं थकी हुई थी', "
+                "a male speaker says 'मैं थका हुआ था'. Second-person adjectives, participles and nouns "
+                "(about 'you') must agree with the LISTENER's gender: to a female listener 'तुम आई हो', "
+                "to a male listener 'तुम आए हो'. If a gender is unknown, use gender-neutral wording where natural. "
+                "Keep the meaning and names unchanged; do not add information."
+            )
+        parts.append("Subtitle line:\n" + text)
+        return "\n\n".join(parts)
+
     @staticmethod
     def _clean(out: str) -> str:
         text = (out or "").strip()
@@ -279,16 +306,19 @@ class HyMT3Translator:
         return text.replace("\u200b", "").strip()
 
     # -------------------------------------------------------------- inference
-    def _generate(self, texts: list[str], max_new_tokens: int) -> tuple[list[str], list[bool]]:
+    def _generate(self, texts: list[str], max_new_tokens: int,
+                  prompts: list[str] | None = None) -> tuple[list[str], list[bool]]:
         """Translate a chunk; the flag says whether generation reached EOS."""
         import torch
 
+        if prompts is None:
+            prompts = [self._prompt(t) for t in texts]
         prompts = [
             self._tok.apply_chat_template(
-                [{"role": "user", "content": self._prompt(t)}],
+                [{"role": "user", "content": p}],
                 tokenize=False, add_generation_prompt=True,
             )
-            for t in texts
+            for p in prompts
         ]
         enc = self._tok(
             prompts, return_tensors="pt", padding=True, truncation=True, max_length=4096
@@ -334,6 +364,33 @@ class HyMT3Translator:
                     else:
                         print(f"[translate] line produced no text: {batch[i][:60]!r}",
                               flush=True)
+        return out
+
+    def translate_batch_contextual(self, items: list[dict], batch_size: int | None = None) -> list[str]:
+        """Translate metadata items ({text, speaker_gender, listener_gender}) with gender guidance."""
+        self.load()
+        size = max(1, int(batch_size or self.BATCH))
+        out: list[str] = []
+        total = len(items)
+        for start in range(0, total, size):
+            if start % 40 == 0:
+                print(f"[translate] {start}/{total}", flush=True)
+            chunk = items[start:start + size]
+            texts = [str(it.get("text") or "") for it in chunk]
+            prompts = [self._prompt_contextual(it) for it in chunk]
+            chunk_out, finished = self._generate(texts, 512, prompts=prompts)
+            out.extend(chunk_out)
+            bad = [i for i, (txt, done) in enumerate(zip(chunk_out, finished))
+                   if not done or not txt.strip()]
+            if bad:
+                retry, _ = self._generate(
+                    [texts[i] for i in bad], 1024, prompts=[prompts[i] for i in bad]
+                )
+                for i, txt in zip(bad, retry):
+                    if txt.strip():
+                        out[start + i] = txt
+                    else:
+                        print(f"[translate] line produced no text: {texts[i][:60]!r}", flush=True)
         return out
 
 

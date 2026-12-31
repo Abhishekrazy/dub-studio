@@ -183,6 +183,8 @@ pub struct DubStudioApp {
 
     // Modals & telemetry
     show_batch: bool,
+    show_auto_dub: bool,
+    auto_retranslate: bool,
     show_settings: bool,
     show_logs: bool,
     batch_path: String,
@@ -300,6 +302,8 @@ impl DubStudioApp {
             s1_seek: 0.0,
             s1_dur: 0.0,
             show_batch: false,
+            show_auto_dub: false,
+            auto_retranslate: false,
             show_settings: false,
             show_logs: false,
             batch_path: String::new(),
@@ -358,6 +362,32 @@ impl DubStudioApp {
             self.pill_text = "Error".to_owned();
             self.logs.push(format!("Engine start error: {e}"));
         }
+    }
+
+    fn start_auto_dub(&mut self, ctx: &egui::Context, review_first: bool) {
+        if self.project.is_empty() {
+            self.pill_text = "Open a project first".to_owned();
+            return;
+        }
+        self.busy = true;
+        self.prog_pct = 0.0;
+        self.active_stage = Some("auto_dub".to_owned());
+        self.stage_activity.clear();
+        self.stage_activity.push(if review_first {
+            "Auto-Dub: preparing translations for review...".to_owned()
+        } else {
+            "Auto-Dub starting...".to_owned()
+        });
+        self.pill_text = if review_first { "Preparing translations..." } else { "Auto-Dub running..." }.to_owned();
+        self.run_op(
+            json!({
+                "op": "auto_dub",
+                "project": self.project.clone(),
+                "retranslate_all": self.auto_retranslate,
+                "stop_before_render": review_first
+            }),
+            ctx,
+        );
     }
 
     fn record_progress(&mut self, msg: &str, pct: Option<f64>) {
@@ -793,6 +823,15 @@ impl DubStudioApp {
                     );
                 }
             }
+            "auto-review" => {
+                // Auto-Dub stopped after translation/prepare: take the user to Stage 4.
+                self.step = 4;
+                self.save_prefs();
+                self.active_stage = None;
+                self.busy = false;
+                self.pill_text = "Review translations, then Auto-Dub again".to_owned();
+                self.record_progress("Translations ready — edit lines, then Auto-Dub to voice them", None);
+            }
             "auto-done" => {
                 // Reload the finished project so lines show voice-match / pitch / style QA.
                 if !self.project.is_empty() {
@@ -892,6 +931,15 @@ impl DubStudioApp {
                     if let Some(sp) = v.get("speed").and_then(|x| x.as_f64()) {
                         seg.speed = sp;
                     }
+                    if let Some(ps) = v.get("pitch_shift").and_then(|x| x.as_f64()) {
+                        seg.pitch_shift = ps;
+                    }
+                    if let Some(st) = v.get("style_prompt").and_then(|x| x.as_str()) {
+                        seg.style_prompt = st.to_owned();
+                    }
+                    if let Some(vs) = v.get("voice_sim").and_then(|x| x.as_f64()) {
+                        seg.voice_sim = vs;
+                    }
                     seg.status = "ok".to_owned();
                 }
                 if self.active_stage.is_some() {
@@ -924,6 +972,7 @@ impl DubStudioApp {
                     if let Some(hi) = upd.get("hi_text").and_then(|x| x.as_str()) { seg.hindi = hi.to_owned(); }
                     if let Some(rv) = upd.get("reviewed").and_then(|x| x.as_bool()) { seg.reviewed = rv; }
                     if let Some(st) = upd.get("status").and_then(|x| x.as_str()) { seg.status = st.to_owned(); }
+                    if let Some(lg) = upd.get("listener_gender").and_then(|x| x.as_str()) { seg.listener_gender = lg.to_owned(); }
                 }
                 if self.selected_id.as_deref() == Some(lid.as_str()) {
                     self.select_segment(&lid, false, ctx);
@@ -1746,16 +1795,7 @@ impl eframe::App for DubStudioApp {
                             .on_hover_text("One-click smart dub: reuse existing work, fill missing stages, match pitch/emotion and verify the voice")
                             .clicked()
                     {
-                        self.busy = true;
-                        self.prog_pct = 0.0;
-                        self.active_stage = Some("auto_dub".to_owned());
-                        self.stage_activity.clear();
-                        self.stage_activity.push("Auto-Dub starting...".to_owned());
-                        self.pill_text = "Auto-Dub running...".to_owned();
-                        self.run_op(
-                            json!({ "op": "auto_dub", "project": self.project.clone() }),
-                            &ctx,
-                        );
+                        self.show_auto_dub = true;
                     }
                     if menubar_btn(ui, &t, self.show_settings, "Settings").clicked() {
                         self.show_settings = !self.show_settings;
@@ -3810,6 +3850,23 @@ impl DubStudioApp {
                 if primary_btn(ui, t, "Translate All → Hindi").clicked() {
                     self.run_stage("translate", json!({}), ctx);
                 }
+                if ui.button("Re-Translate All (Gender-Aware)")
+                    .on_hover_text("Overwrites existing Hindi using Hy-MT3 1.8B with speaker + listener gender context")
+                    .clicked()
+                {
+                    self.busy = true;
+                    self.prog_pct = 0.0;
+                    self.active_stage = Some("retranslate".to_owned());
+                    self.stage_activity.clear();
+                    self.stage_activity.push("Gender-aware re-translation starting...".to_owned());
+                    self.pill_text = "Gender-aware re-translation...".to_owned();
+                    self.run_op(
+                        json!({ "op": "retranslate", "project": self.project,
+                                "hindi_style": self.hindi_style,
+                                "settings": { "mt_model": "hy-mt3-1.8b", "gender_aware": true } }),
+                        ctx,
+                    );
+                }
                 if ui.button("Fill English Reference").clicked() {
                     self.busy = true;
                     self.prog_pct = 0.0;
@@ -3829,15 +3886,17 @@ impl DubStudioApp {
         self.render_stage_progress_banner(ui, t);
         let mut save_spec: Option<Value> = None;
         let mut tr_id: Option<String> = None;
+        let mut lg_spec: Option<Value> = None;
         let mut play_id: Option<String> = None;
         let mut click_id: Option<String> = None;
 
         let outer_w = ui.available_width();
         let total_w = (outer_w - 18.0).max(520.0);
+        let col_id = 108.0;
         let col_orig = (total_w * 0.18).max(110.0);
         let col_en = (total_w * 0.24).max(130.0);
-        let col_act = 152.0;
-        let col_hi = (total_w - col_orig - col_en - col_act - 88.0).max(150.0);
+        let col_act = 184.0;
+        let col_hi = (total_w - col_orig - col_en - col_act - col_id - 46.0).max(150.0);
 
         egui::Frame::NONE
             .fill(t.chip)
@@ -3846,7 +3905,7 @@ impl DubStudioApp {
             .show(ui, |ui| {
                 ui.set_width((outer_w - 20.0).max(520.0));
                 ui.horizontal(|ui| {
-                    th_label(ui, 42.0, t, "#");
+                    th_label(ui, col_id, t, "#");
                     th_label(ui, col_orig, t, "ORIGINAL");
                     th_label(ui, col_en, t, "ENGLISH (REF)");
                     th_label(ui, col_hi, t, "HINDI (SPOKEN BY CLONED VOICE)");
@@ -3864,6 +3923,9 @@ impl DubStudioApp {
                     let src_txt = self.lines[idx].src.clone();
                     let mut en_buf = self.lines[idx].english.clone();
                     let mut hi_buf = self.lines[idx].hindi.clone();
+                    let old_lg = self.lines[idx].listener_gender.clone();
+                    let mut lg_buf = old_lg.clone();
+                    let mut lg_changed = false;
                     let is_sel = self.selected_id.as_deref() == Some(lid.as_str());
 
                     let resp = egui::Frame::NONE
@@ -3874,9 +3936,21 @@ impl DubStudioApp {
                             ui.set_width(total_w);
                             ui.horizontal_top(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.set_width(42.0);
+                                    ui.set_width(col_id);
                                     ui.strong(format!("#{lid}"));
                                     ui.label(RichText::new(&spk).small().color(t.muted));
+                                    let lg_lbl = match lg_buf.as_str() {
+                                        "male" => "Male",
+                                        "female" => "Female",
+                                        _ => "Auto",
+                                    };
+                                    bounded_combo(ui, ("s4_to", &lid), 90.0, lg_lbl, |ui| {
+                                        for (val, lbl) in [("", "Auto (infer from nearby speakers)"), ("male", "Male (addressing a man/boy)"), ("female", "Female (addressing a woman/girl)")] {
+                                            if ui.selectable_value(&mut lg_buf, val.to_owned(), lbl).clicked() {
+                                                lg_changed = true;
+                                            }
+                                        }
+                                    }).response.on_hover_text("Listener gender — who is being spoken to ('you'). Used for Hindi gender agreement when re-translating.");
                                 });
                                 ui.vertical(|ui| {
                                     ui.set_width(col_orig);
@@ -3893,11 +3967,15 @@ impl DubStudioApp {
                                     ui.set_width(col_act);
                                     let flashed = self.saved_flash.as_ref().map(|(s, inst)| s == &lid && inst.elapsed().as_secs_f32() < 1.5).unwrap_or(false);
                                     ui.horizontal(|ui| {
-                                        if primary_btn(ui, t, if flashed { "Saved ✓" } else { "Save" }).clicked() {
+                                        if primary_btn(ui, t, if flashed { "Saved ✓" } else { "Save & Re-dub" })
+                                            .on_hover_text("Save this translation and immediately regenerate this line's voice clip with automatic style/pitch matching")
+                                            .clicked()
+                                        {
                                             self.saved_flash = Some((lid.clone(), std::time::Instant::now()));
                                             save_spec = Some(json!({
                                                 "op": "update_segment", "project": self.project, "line_id": lid,
-                                                "en_text": en_buf, "hi_text": hi_buf,
+                                                "en_text": en_buf, "hi_text": hi_buf, "listener_gender": lg_buf,
+                                                "redub": true,
                                             }));
                                         }
                                         if icon_btn(ui, t, BtnIcon::Play, false, "Play").clicked() {
@@ -3914,7 +3992,12 @@ impl DubStudioApp {
 
                     self.lines[idx].english = en_buf;
                     self.lines[idx].hindi = hi_buf;
-                    if row_background_clicked(ui, resp.rect, save_spec.is_some() || tr_id.is_some() || play_id.as_deref() == Some(lid.as_str())) {
+                    self.lines[idx].listener_gender = lg_buf.clone();
+                    if lg_changed {
+                        lg_spec = Some(json!({ "op": "update_segment", "project": self.project,
+                                                "line_id": lid, "listener_gender": lg_buf }));
+                    }
+                    if row_background_clicked(ui, resp.rect, save_spec.is_some() || tr_id.is_some() || lg_changed || play_id.as_deref() == Some(lid.as_str())) {
                         click_id = Some(lid);
                     }
                     ui.add_space(1.0);
@@ -3922,6 +4005,8 @@ impl DubStudioApp {
             });
 
         if let Some(spec) = save_spec {
+            self.run_op(spec, ctx);
+        } else if let Some(spec) = lg_spec {
             self.run_op(spec, ctx);
         } else if let Some(id) = tr_id {
             self.pill_text = format!("Translating #{id}...");
@@ -3943,16 +4028,7 @@ impl DubStudioApp {
                     .on_hover_text("Smart one-click dub: reuses existing work, fills missing stages, matches pitch/emotion and verifies voice cloning")
                     .clicked()
                 {
-                    self.busy = true;
-                    self.prog_pct = 0.0;
-                    self.active_stage = Some("auto_dub".to_owned());
-                    self.stage_activity.clear();
-                    self.stage_activity.push("Auto-Dub starting...".to_owned());
-                    self.pill_text = "Auto-Dub running...".to_owned();
-                    self.run_op(
-                        json!({ "op": "auto_dub", "project": self.project.clone() }),
-                        ctx,
-                    );
+                    self.show_auto_dub = true;
                 }
                 if primary_btn(ui, t, "Dub All Lines").clicked() {
                     self.run_stage("dubmix", json!({}), ctx);
@@ -4387,6 +4463,63 @@ impl DubStudioApp {
 
     fn render_modals(&mut self, ctx: &egui::Context, t: &Tokens) {
         let blur_tex = self.blur_tex.clone();
+        if self.show_auto_dub {
+            let mut open = self.show_auto_dub;
+            let mut retranslate = self.auto_retranslate;
+            let mut start_review = false;
+            let mut start_full = false;
+            let mut cancel = false;
+            let project_name = if self.project.is_empty() { "(no project open)".to_owned() } else { self.project.clone() };
+            let engine_label = if root().join(".venv-voxcpm").is_dir() {
+                "VoxCPM2 2B — emotion style + pitch match + voice-clone check"
+            } else {
+                "XTTS-v2 — pitch match + voice-clone check (VoxCPM2 not installed)"
+            };
+            let n_lines = self.lines.len();
+            let translated = self.lines.iter().filter(|l| !l.hindi.trim().is_empty()).count();
+            Self::render_modal_frame(
+                ctx, t, blur_tex.as_ref(), "modal_auto_dub", "Auto-Dub Episode", 700.0,
+                &mut open, |_| {},
+                |ui| {
+                    ui.label(bold_text("Smart dubbing for the open project", 14.0).color(t.ink));
+                    ui.label(RichText::new(format!("Project: {project_name}")).small().color(t.muted));
+                    ui.label(RichText::new("Reuses existing stems, lines, speakers, references and existing Hindi translations. Only missing stages run; each stage's model is released before the next one.").small().color(t.muted));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(bold_text("LINES", 10.5).color(t.faint));
+                        ui.label(RichText::new(format!("{translated}/{n_lines} translated")).small().color(t.ink));
+                        ui.add_space(8.0);
+                        ui.label(bold_text("VOICE ENGINE", 10.5).color(t.faint));
+                        ui.label(RichText::new(engine_label).small().color(t.ink));
+                    });
+                    ui.add_space(8.0);
+                    egui::Frame::NONE.fill(t.chip).stroke(Stroke::new(1.0, t.line)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ui.set_width((ui.available_width() - 2.0).max(280.0));
+                        if ui.checkbox(&mut retranslate, "Re-translate ALL lines with gender-aware Hy-MT3 1.8B").changed() {}
+                        ui.label(RichText::new("Uses speaker gender + inferred listener gender for correct Hindi first/second-person agreement. Leave unchecked to keep existing Hindi, including any manual edits.").small().color(t.muted));
+                        if retranslate {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new("Warning: existing Hindi translations (including manual edits) will be overwritten.").small().color(t.danger));
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Translate & Review First stops after translation and opens Stage 4 — edit any line, then click Auto-Dub again and choose Auto-Dub Now. Unchanged lines reuse cached audio; only edited translations are re-voiced.").small().color(t.muted));
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if primary_btn(ui, t, "Auto-Dub Now").clicked() { start_full = true; }
+                        if primary_btn(ui, t, "Translate & Review First").clicked() { start_review = true; }
+                        if ui.button("Cancel").clicked() { cancel = true; }
+                    });
+                    ui.label(RichText::new("Tip: After Auto-Dub you can also edit a line in Stage 4 and press Save & Re-dub to regenerate just that line.").small().color(t.muted));
+                },
+            );
+            self.auto_retranslate = retranslate;
+            self.show_auto_dub = open && !cancel;
+            if start_full || start_review {
+                self.show_auto_dub = false;
+                self.start_auto_dub(ctx, start_review && !start_full);
+            }
+        }
         if self.show_batch {
             let mut open = self.show_batch;
             let mut do_scan = false;

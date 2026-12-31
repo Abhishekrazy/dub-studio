@@ -36,7 +36,7 @@ rust-app/                 <- this repo
 | 5 | Reference clip per character | re-transcribed best clip |
 | 6 | Translate → Hindi | **Hy-MT3**, NLLB-200, or IndicTrans2 (see [docs/PIPELINE.md](docs/PIPELINE.md#translators)) |
 | 7 | Hindi speech | **VoxCPM2 2B** (default when installed, 48 kHz), XTTS-v2 (fallback), or Audio8-TTS 0.6B — zero-shot cloning + automatic emotion style, pitch matching and voice-clone check. Models are released from VRAM after the render |
-| — | **Auto-Dub** | Top-bar **Auto-Dub** button runs missing stages automatically, then dubs/mixes with all automatic quality features on |
+| — | **Auto-Dub** | Top-bar **Auto-Dub** opens options: **Auto-Dub Now** or **Translate & Review First**; gender-aware Hy-MT3 translation, emotion style, pitch matching, voice-clone check; edit any line in Stage 4 and **Save & Re-dub** |
 | 8 | Fit + mix | pitch-preserving time stretch, then mix over the Demucs bed |
 | 9 | Mux | ffmpeg — new audio track over the untouched video |
 

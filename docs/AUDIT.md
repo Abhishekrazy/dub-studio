@@ -34,11 +34,16 @@ how much each gap hurts a real episode. This is a working audit, not marketing.
    character into two ids (S2/S5/S6) or merge different ones; face groups are
    heuristic and need manual merging. Per-line reassignment exists, but there is
    no "split this speaker at the selected lines" action, only merge/relabel.
-6. **Translation is line-by-line with no episode context.** Hy-MT3 quality is a
-   clear step over NLLB, but there is no glossary (character names, honorifics),
-   no scene/context window, no per-character register, no back-translation or
-   confidence signal. Target is Hindi only. Hy-MT3 7B does not fit 16 GB with
-   Whisper; 30B-A3B needs 48 GB+.
+6. **Translation context & glossary — gender-aware path added in v0.3.34.**
+   Hy-MT3 now receives speaker/listener gender with first/second-person agreement
+   rules; Stage 4 adds per-line listener gender override (`Auto/Male/Female`),
+   gender-aware single-line re-translate, Re-Translate All, and Save & Re-dub.
+   Auto-Dub can pause after translation for review. Automatic speaker gender is
+   still a pitch guess and can be wrong — confirm it in Stage 3 before retranslating.
+   Remaining: episode/glossary context (character names, honorifics), per-character
+   register, back-translation/confidence QA, and target languages other than Hindi.
+   NLLB remains the fallback but does not follow gender prompts; Hy-MT3 1.8B does.
+   Hy-MT3 7B does not fit 16 GB with Whisper; 30B-A3B needs 48 GB+.
 7. **No audio polish stage.** No EBU R128 / platform loudness presets, dereverb,
    de-ess, residual-bleed suppression beyond Demucs, or music/voice remix export
    controls beyond a few gains. The `.venv-voxcpm` env and its model cache are

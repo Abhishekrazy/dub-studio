@@ -157,7 +157,11 @@ class Settings:
         self.auto_speed = False         # derive global speed from this episode's own ratio
         # translation        # "facebook/nllb-200-distilled-600M" | "indic-trans2" | "best-of-both"
         # | "hy-mt3" / "hy-mt3-1.8b" / "hy-mt3-7b" (Tencent Hy-MT3, 102 languages)
-        self.mt_model = os.environ.get("AUDIO8_MT_MODEL", "facebook/nllb-200-distilled-600M")
+        _hy_cached = (ROOT / "hf-cache" / "hub" / "models--tencent--Hy-MT3-1.8B").is_dir()
+        self.mt_model = os.environ.get("AUDIO8_MT_MODEL") or (
+            "hy-mt3-1.8b" if _hy_cached else "facebook/nllb-200-distilled-600M"
+        )
+        self.gender_aware = True         # Hy-MT3 prompt uses speaker/listener gender context
         # emotion
         self.use_emotion = True          # tag lines + use emotion guidance automatically
         self.emotion_model = "audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim"

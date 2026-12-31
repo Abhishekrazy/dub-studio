@@ -49,6 +49,39 @@ Focus: **dubbing only** (voice cast, translation fit, emotional/pitch-matched sp
 ### Voice engine benchmark context (v0.3.29, same project)
 4 real Mob Psycho lines, RTX 5070 Ti: VoxCPM2 WER **11.2%**, speaker cosine **0.761**, 7.0 s/line; XTTS-v2 28.9%, 0.754, 10.5 s; Audio8 35.4%, 0.711, 20.1 s. Details: [BENCHMARK.md](BENCHMARK.md).
 
+### Gender-aware translation + review/redub (v0.3.34)
+
+- Auto-Dub now opens an options dialog: **Translate & Review First** stops after
+  preparation (including emotion/translation) and jumps to Stage 4; **Auto-Dub Now**
+  voices the current translations; optional **Re-translate ALL lines with
+  gender-aware Hy-MT3 1.8B** (warns before overwriting Hindi edits). Re-running
+  Auto-Dub after editing only re-voices changed translations (cache invalidation
+  by `gen_text`), then remixes/muxes.
+- Smart mode selects Hy-MT3 1.8B when cached (default in Settings when present).
+  `dub/gender.py` + `HyMT3Translator.translate_batch_contextual()` include speaker
+  gender and listener/addressee gender in the prompt. First-person Hindi agrees
+  with speaker; second-person agrees with listener. Unknown gender asks for neutral
+  wording. NLLB remains but cannot follow gender prompts.
+- Speaker gender comes from Stage 3 (voice-based guess, editable). Listener gender:
+  per-line override `to: Auto / Male / Female` in Stage 4 (`listener_gender` saved
+  in project), otherwise auto-inferred from the nearest different speaker before or
+  after the line.
+- Probe: female speaker → “मैं थकी हुई थी और अब खुश हूँ”, male → “मैं थका हुआ था”;
+  female listener → “तुम देर से आई हो”, male → “तुम देर से आए हो”. Wrong metadata
+  will produce wrong agreement, so check Stage 3 genders before retranslating.
+- Stage 4 **Save & Re-dub** sends `update_segment` with `redub:true`: saves edited
+  Hindi/English/listener-gender, runs `op_line_audio` with style + pitch matching
+  and updates the line clip. Stage 4 header **Re-Translate All (Gender-Aware)**
+  runs `retranslate` with Hy-MT3 and listener/speaker context; single-line
+  `translate_segment` also uses the contextual prompt when Hy-MT3 is available.
+- Integrated test on 10 Ron Clark lines: S2 line 5 (female speaker metadata) →
+  “सी.जे. कहती हैं कि मैं सीख नहीं पाती…”, S5 line 11 → “तुम जानती हो… मैं बहुत
+  भूलने वाली हूँ…”. This also revealed S5 (Mr. Clark) was auto-labelled female by
+  pitch; correct speaker gender in Stage 3 before retranslating that character.
+- `Save & Re-dub` backend test on disposable S3 line 33: new Hindi text saved,
+  fresh XTTS clip generated with pitch shift −3 st, events `segment-updated` →
+  `line-audio` → `done`.
+
 ## 3. Auto-Dub test transcript (4-line disposable copy, v0.3.32 code)
 
 Command: `engine.py --job` with `{"op":"auto_dub","project":"_auto_test","skip_mux":true,"smart":true}` on a copy containing Mob Psycho lines 4, 33, 34, 144 + hard-linked stems; original untouched.

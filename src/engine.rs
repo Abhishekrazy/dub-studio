@@ -327,6 +327,8 @@ pub struct SegmentLine {
     pub pitch_shift: f64,
     #[serde(default)]
     pub style_prompt: String,
+    #[serde(default)]
+    pub listener_gender: String,
 }
 
 fn default_one() -> f64 {

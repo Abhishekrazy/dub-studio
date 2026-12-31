@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 from dub.config import DUB_ROOT, ROOT  # noqa: E402
 
 ENGINE = HERE / "engine.py"
-SERVER_VERSION = "0.3.33"
+SERVER_VERSION = "0.3.34"
 PROTOCOL = "2024-11-05"
 SUPPORTED_PROTOCOLS = {PROTOCOL}
 
@@ -113,6 +113,10 @@ TOOLS = [
         "description": "Smart one-click Auto-Dub for an existing project: reuses stems/lines/speakers/translations, fills missing stages, then renders with automatic emotion style, pitch matching and voice-clone check. Can take many minutes.",
         "inputSchema": _schema({
             "project": PROJECT,
+            "retranslate_all": {"type": "boolean", "default": False,
+                                "description": "Re-translate every line with gender-aware Hy-MT3 (overwrites existing Hindi)"},
+            "stop_before_render": {"type": "boolean", "default": False,
+                                   "description": "Prepare/translate only and stop for review before dubbing"},
             "settings": {"type": "object", "description": "Optional overrides, e.g. {\"voice_engine\":\"voxcpm\",\"pitch_match\":true,\"use_emotion\":true}"},
         }, ["project"]),
         "annotations": {"title": "Auto-Dub episode", "readOnlyHint": False, "destructiveHint": True},
@@ -148,6 +152,8 @@ TOOLS = [
             "project": PROJECT,
             "line_id": {"type": "string"},
             "hi_text": {"type": "string"},
+            "listener_gender": {"type": "string", "enum": ["", "male", "female"],
+                                "description": "Who the line is spoken to (for Hindi 'you' gender); empty = auto-infer"},
             "src_text": {"type": "string"},
             "en_text": {"type": "string"},
             "speaker": {"type": "string"},
@@ -155,6 +161,7 @@ TOOLS = [
             "end": {"type": "number"},
             "reviewed": {"type": "boolean"},
             "status": {"type": "string"},
+            "redub": {"type": "boolean", "description": "After saving, regenerate this line's audio with the new translation"},
         }, ["project", "line_id"]),
         "annotations": {"title": "Update line", "readOnlyHint": False, "destructiveHint": False},
     },
@@ -323,6 +330,9 @@ def call_tool(name: str, args: dict) -> tuple[str, bool]:
             timeout = 7200
         elif name == "auto_dub":
             spec["project"] = project
+            for k in ("retranslate_all", "stop_before_render"):
+                if k in args:
+                    spec[k] = bool(args[k])
             if isinstance(args.get("settings"), dict):
                 spec["settings"] = args["settings"]
             timeout = 7200
@@ -335,7 +345,7 @@ def call_tool(name: str, args: dict) -> tuple[str, bool]:
         elif name == "update_line":
             spec["project"] = project
             spec["line_id"] = str(args.get("line_id") or "")
-            for k in ("hi_text", "src_text", "en_text", "speaker", "start", "end", "reviewed", "status"):
+            for k in ("hi_text", "src_text", "en_text", "speaker", "start", "end", "reviewed", "status", "listener_gender", "redub"):
                 if k in args:
                     spec[k] = args[k]
         elif name == "rediarize":

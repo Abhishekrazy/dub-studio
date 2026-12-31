@@ -157,7 +157,7 @@ accurate. If the `.ass` contains typesetting/song styles they're skipped.
 
 | `mt_model` value | Engine | Notes |
 |---|---|---|
-| `facebook/nllb-200-distilled-600M` | NLLB-200 | default; 1.2 GB VRAM, offline, sometimes drops short lines ("待って！") |
+| `facebook/nllb-200-distilled-600M` | NLLB-200 | fallback when Hy-MT3 1.8B is not cached; 1.2 GB VRAM, offline, sometimes drops short lines ("待って！"); cannot follow gender instructions reliably |
 | `facebook/nllb-200-1.3B` | NLLB-200 | sharper, ~3 GB |
 | `indic-trans2` | IndicTrans2 | English→Hindi only; most natural Hindi for English sources |
 | `best-of-both` | IndicTrans2 + NLLB | runs both, keeps the better-sounding line (slowest) |
@@ -190,6 +190,43 @@ Quality spot-check on 6 hand-picked lines (not a benchmark):
 
 Hy-MT3 keeps the rough お前→तू register and translates the whole line; NLLB switches to formal
 आप and drops 待って. On the 387-line episode: 0 lines left in Latin script, 0 empty.
+When the Hy-MT3 1.8B cache exists (this machine has it), Settings defaults to `hy-mt3-1.8b`.
+
+**Gender-aware translation (v0.3.34):** Hindi first-person adjectives/participles
+agree with the speaker's gender, and second-person ones agree with the listener.
+`dub/gender.py:translation_meta()` supplies:
+- `speaker_gender` from the speaker's `gender` field (editable in Stage 3 — the
+  automatic value is a median-pitch guess and can be wrong for borderline voices);
+- `listener_gender` from `Segment.listener_gender` ("male"/"female" override,
+  editable per line in Stage 4 as `to: Auto/Male/Female`), otherwise inferred
+  from the nearest different speaker before/after this line (a reply usually
+  addresses the previous speaker).
+`HyMT3Translator.translate_batch_contextual()` puts these in the prompt with
+Hindi agreement rules and examples (female speaker "मैं थकी हुई थी" vs male
+"मैं थका हुआ था"; female listener "तुम आई हो" vs male "तुम आए हो").
+Probe results: female speaker → "मैं थकी हुई थी और अब खुश हूँ"; male speaker →
+"मैं थका हुआ था"; female listener → "तुम देर से आई हो"; male listener →
+"तुम देर से आए हो". If a gender is unknown, the prompt asks for neutral wording.
+NLLB is unchanged and still defaults to masculine forms; use Hy-MT3 for gender-aware
+translation. Whole-project `retranslate` and single-line `translate_segment` now use
+this context-aware path when Hy-MT3 is available. If automatic speaker gender looks
+wrong (e.g. a male teacher labelled female), fix it in Stage 3 → Speaker Editor,
+then re-translate; the prompt follows the metadata, so wrong metadata still gives
+consistent but wrong gender.
+
+**Edit → Re-dub workflow:** Stage 4 rows have `to: Auto/Male/Female` listener
+selection, `↻ Translate` (gender-aware single-line retranslate), and primary
+**Save & Re-dub** (`update_segment` with `redub:true` → saves edited Hindi/English,
+runs automatic style + pitch matching and emits fresh `line-audio`/QA fields).
+The header has **Re-Translate All (Gender-Aware)** (overwrites existing Hindi using
+Hy-MT3 1.8B). Top-bar **Auto-Dub** now opens a dialog with:
+- **Translate & Review First** — runs prepare/emotion/gender-aware translate and
+  stops before dubbing, switches to Stage 4 for editing;
+- **Auto-Dub Now** — dubs using current translations; after editing, unchanged
+  lines reuse cached audio and only edited translations are re-voiced;
+- checkbox **Re-translate ALL lines with gender-aware Hy-MT3 1.8B** (warns that
+  manual Hindi edits will be overwritten). Smart Auto-Dub selects hy-mt3-1.8b when
+  its cache exists.
 
 `AUDIO8_ALLOW_CPU_OFFLOAD=1` runs a model that does not fit anyway (slow); without it the loader
 refuses and says how much VRAM is short.
