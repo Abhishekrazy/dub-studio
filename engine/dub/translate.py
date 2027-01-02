@@ -153,6 +153,52 @@ def hy_mt3_repo(model_id: str) -> str:
     return str(model_id)
 
 
+def _hy_local_snapshot(repo_id: str):
+    """Find a complete, valid cached Hy-MT3 snapshot before touching the Hub.
+
+    Loading by repo id can re-resolve the Hub ref; a transient/corrupt config
+    resolution then raises AutoConfig 'Unrecognized model'. A validated local
+    snapshot path is deterministic and works offline.
+    """
+    import json
+    from pathlib import Path
+
+    roots = []
+    if os.environ.get("HF_HUB_CACHE"):
+        roots.append(Path(os.environ["HF_HUB_CACHE"]))
+    if os.environ.get("HF_HOME"):
+        roots.append(Path(os.environ["HF_HOME"]) / "hub")
+    try:
+        from .config import ROOT
+        roots.append(ROOT / "hf-cache" / "hub")
+    except Exception:  # noqa: BLE001
+        pass
+    repo_name = "models--" + repo_id.replace("/", "--")
+    seen = set()
+    for hub in roots:
+        hub = hub.resolve() if hub.exists() else hub
+        if str(hub) in seen:
+            continue
+        seen.add(str(hub))
+        snap_root = hub / repo_name / "snapshots"
+        if not snap_root.is_dir():
+            continue
+        snapshots = sorted(snap_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        for snap in snapshots:
+            try:
+                cfg = snap / "config.json"
+                data = json.loads(cfg.read_text(encoding="utf-8"))
+                if not data.get("model_type"):
+                    continue
+                weights = ("model.safetensors", "model.safetensors.index.json",
+                           "pytorch_model.bin", "pytorch_model.bin.index.json")
+                if any((snap / w).is_file() for w in weights):
+                    return snap
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
 def hy_mt3_lang(code: str | None, default: str = "Japanese") -> str:
     """'ja', 'jpn_Jpan' or 'Japanese' -> the name Hy-MT3 wants in the prompt."""
     if not code:
@@ -194,7 +240,7 @@ class HyMT3Translator:
         if self._model is not None:
             return self
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
         device = self._wanted_device or ("cuda" if torch.cuda.is_available() else "cpu")
         want = HY_MT3_VRAM_GB.get(self.model_id.rsplit("-", 1)[-1].upper(), None) \
@@ -222,9 +268,23 @@ class HyMT3Translator:
                     f"— the model may spill to the CPU and run slowly",
                     flush=True,
                 )
-        print(f"[translate] loading {self.model_id} ({self.src_lang} -> {self.tgt_lang}) ...",
-              flush=True)
-        self._tok = AutoTokenizer.from_pretrained(self.model_id)
+        local_snap = _hy_local_snapshot(self.model_id)
+        source = str(local_snap) if local_snap is not None else self.model_id
+        local_only = local_snap is not None
+        if local_only:
+            print(f"[translate] using validated local Hy-MT3 snapshot {source}", flush=True)
+        print(f"[translate] loading {self.model_id} ({self.src_lang} -> {self.tgt_lang}) "
+              f"from {'local snapshot ' + source if local_only else source} ...", flush=True)
+        try:
+            cfg = AutoConfig.from_pretrained(source, local_files_only=local_only)
+            if not getattr(cfg, "model_type", ""):
+                raise ValueError("config.json has no model_type")
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                f"Hy-MT3 model config is unreadable ({type(exc).__name__}: {exc}). "
+                "The cached snapshot may be incomplete; re-download Hy-MT3 1.8B or let Auto-Dub fall back to NLLB."
+            ) from exc
+        self._tok = AutoTokenizer.from_pretrained(source, local_files_only=local_only)
         # decoder-only: pad on the left so the last token is always the prompt's end
         self._tok.padding_side = "left"
         if self._tok.pad_token_id is None:
@@ -232,7 +292,7 @@ class HyMT3Translator:
         dtype = torch.bfloat16 if device == "cuda" else torch.float32
         try:
             self._model = AutoModelForCausalLM.from_pretrained(
-                self.model_id, dtype=dtype, device_map=device
+                source, dtype=dtype, device_map=device, local_files_only=local_only
             )
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
@@ -245,7 +305,8 @@ class HyMT3Translator:
             # explicit opt-in: transformers puts the tail on the CPU, slowly
             print("[translate] out of VRAM, offloading layers to the CPU", flush=True)
             self._model = AutoModelForCausalLM.from_pretrained(
-                self.model_id, dtype=dtype, device_map="auto", low_cpu_mem_usage=True
+                source, dtype=dtype, device_map="auto", low_cpu_mem_usage=True,
+                local_files_only=local_only,
             )
         self._model.eval()
         # the shipped generation_config carries sampling defaults that make

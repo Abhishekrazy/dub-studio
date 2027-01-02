@@ -191,6 +191,11 @@ Quality spot-check on 6 hand-picked lines (not a benchmark):
 Hy-MT3 keeps the rough お前→तू register and translates the whole line; NLLB switches to formal
 आप and drops 待って. On the 387-line episode: 0 lines left in Latin script, 0 empty.
 When the Hy-MT3 1.8B cache exists (this machine has it), Settings defaults to `hy-mt3-1.8b`.
+Hy-MT3 loads from a **validated local cache snapshot first** (`config.json` must have
+`model_type` + weights present) instead of resolving the Hub repo id each time; this
+avoids transient `Unrecognized model in tencent/Hy-MT3-1.8B` errors. If Hy-MT3 still
+fails to load during Auto-Dub, the translate stage automatically falls back to NLLB
+and logs that gender-aware forms are unavailable, instead of aborting the episode.
 
 **Gender-aware translation (v0.3.34):** Hindi first-person adjectives/participles
 agree with the speaker's gender, and second-person ones agree with the listener.

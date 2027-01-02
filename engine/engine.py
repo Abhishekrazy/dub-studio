@@ -378,7 +378,25 @@ def op_auto_dub(spec: dict) -> int:
                 emit(type="auto-done", output=str(output), steps=done_steps, seconds=round(_time.time() - t0, 1))
                 emit(type="done", output=str(output), auto=True, msg=f"Auto-Dub finished: {Path(output).name}")
                 return 0
-            getattr(dubber, method_for.get(key, key))()
+            method_name = method_for.get(key, key)
+            try:
+                getattr(dubber, method_name)()
+            except Exception as hy_exc:  # noqa: BLE001
+                from dub.translate import is_hy_mt3
+
+                if key == "translate" and is_hy_mt3(dubber.settings.mt_model):
+                    # Never lose the whole Auto-Dub because the prompted translator
+                    # cache/config is unreadable: fall back to NLLB and continue.
+                    emit(type="line", i=idx, n=len(steps),
+                         msg=f"Hy-MT3 unavailable ({type(hy_exc).__name__}: {str(hy_exc)[:100]}); falling back to NLLB translation")
+                    dubber.settings.mt_model = "facebook/nllb-200-distilled-600M"
+                    dubber.settings.gender_aware = False
+                    dubber._translator = None
+                    dubber._translator_jp = None
+                    dubber._translator_alt = None
+                    getattr(dubber, method_name)()
+                else:
+                    raise
             done_steps.append(key)
             # Persist after every stage and release that stage's model before the next one.
             dubber.save_project()
