@@ -153,14 +153,8 @@ def hy_mt3_repo(model_id: str) -> str:
     return str(model_id)
 
 
-def _hy_local_snapshot(repo_id: str):
-    """Find a complete, valid cached Hy-MT3 snapshot before touching the Hub.
-
-    Loading by repo id can re-resolve the Hub ref; a transient/corrupt config
-    resolution then raises AutoConfig 'Unrecognized model'. A validated local
-    snapshot path is deterministic and works offline.
-    """
-    import json
+def _hy_cache_roots() -> list:
+    """All plausible Hugging Face hub cache folders, most specific first."""
     from pathlib import Path
 
     roots = []
@@ -173,17 +167,45 @@ def _hy_local_snapshot(repo_id: str):
         roots.append(ROOT / "hf-cache" / "hub")
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from huggingface_hub import constants as _hc
+        if getattr(_hc, "HF_HUB_CACHE", None):
+            roots.append(Path(_hc.HF_HUB_CACHE))
+    except Exception:  # noqa: BLE001
+        pass
+    return roots
+
+
+def _hy_local_snapshot(repo_id: str):
+    """Find a complete, valid cached Hy-MT3 snapshot before touching the Hub.
+
+    Loading by repo id can re-resolve the Hub ref; a transient/corrupt config
+    resolution then raises AutoConfig 'Unrecognized model'. A validated local
+    snapshot path is deterministic and works offline.
+    """
+    import json
+    from pathlib import Path
+
     repo_name = "models--" + repo_id.replace("/", "--")
     seen = set()
-    for hub in roots:
-        hub = hub.resolve() if hub.exists() else hub
-        if str(hub) in seen:
+    for hub in _hy_cache_roots():
+        try:
+            hub = Path(hub)
+            if hub.exists():
+                hub = hub.resolve()
+        except Exception:  # noqa: BLE001
+            pass
+        key = str(hub).lower()
+        if key in seen:
             continue
-        seen.add(str(hub))
+        seen.add(key)
         snap_root = hub / repo_name / "snapshots"
         if not snap_root.is_dir():
             continue
-        snapshots = sorted(snap_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        try:
+            snapshots = sorted(snap_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            continue
         for snap in snapshots:
             try:
                 cfg = snap / "config.json"
@@ -269,20 +291,34 @@ class HyMT3Translator:
                     flush=True,
                 )
         local_snap = _hy_local_snapshot(self.model_id)
-        source = str(local_snap) if local_snap is not None else self.model_id
-        local_only = local_snap is not None
-        if local_only:
+        roots = ", ".join(dict.fromkeys(str(r) for r in _hy_cache_roots())) or "(none)"
+        if local_snap is not None:
+            source = str(local_snap)
+            local_only = True
             print(f"[translate] using validated local Hy-MT3 snapshot {source}", flush=True)
-        print(f"[translate] loading {self.model_id} ({self.src_lang} -> {self.tgt_lang}) "
-              f"from {'local snapshot ' + source if local_only else source} ...", flush=True)
+            print(f"[translate] loading {self.model_id} ({self.src_lang} -> {self.tgt_lang}) "
+                  f"from local snapshot {source} ...", flush=True)
+        else:
+            # Fresh PC / model not downloaded yet: keep the normal Hugging Face
+            # path (which downloads on demand), but surface the cache search
+            # paths if loading still fails.
+            source = self.model_id
+            local_only = False
+            print(f"[translate] no validated local Hy-MT3 snapshot found (searched: {roots}); "
+                  f"loading/downloading {source} ...", flush=True)
         try:
             cfg = AutoConfig.from_pretrained(source, local_files_only=local_only)
             if not getattr(cfg, "model_type", ""):
                 raise ValueError("config.json has no model_type")
         except Exception as exc:  # noqa: BLE001
+            where = f"local snapshot {source}" if local_only else source
             raise RuntimeError(
-                f"Hy-MT3 model config is unreadable ({type(exc).__name__}: {exc}). "
-                "The cached snapshot may be incomplete; re-download Hy-MT3 1.8B or let Auto-Dub fall back to NLLB."
+                f"Hy-MT3 model config could not be loaded from {where} "
+                f"({type(exc).__name__}: {exc}). "
+                f"HF_HOME={os.environ.get('HF_HOME')!r}, "
+                f"HF_HUB_CACHE={os.environ.get('HF_HUB_CACHE')!r}; "
+                f"searched local caches: {roots}. "
+                "Check network access and/or re-download tencent/Hy-MT3-1.8B in Settings → Models."
             ) from exc
         self._tok = AutoTokenizer.from_pretrained(source, local_files_only=local_only)
         # decoder-only: pad on the left so the last token is always the prompt's end
@@ -596,4 +632,3 @@ def best_of_both(src_texts: list[str], primary, secondary) -> list[str]:
         winner = x if _score(src, x_clean) >= _score(src, y_clean) else y
         out.append(_stutter(src, winner))
     return out
-

@@ -1,4 +1,4 @@
-"""Dub Studio MCP server (stdio, JSON-RPC 2.0).
+﻿"""Dub Studio MCP server (stdio, JSON-RPC 2.0).
 
 Lets an MCP client (Claude Desktop, Cursor, DSH, ...) drive Dub Studio: list
 projects, inspect a project, run pipeline stages, re-translate, fix a line,
@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 from dub.config import DUB_ROOT, ROOT  # noqa: E402
 
 ENGINE = HERE / "engine.py"
-SERVER_VERSION = "0.3.35"
+SERVER_VERSION = "0.3.36"
 PROTOCOL = "2024-11-05"
 SUPPORTED_PROTOCOLS = {PROTOCOL}
 

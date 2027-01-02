@@ -196,6 +196,11 @@ Hy-MT3 loads from a **validated local cache snapshot first** (`config.json` must
 avoids transient `Unrecognized model in tencent/Hy-MT3-1.8B` errors. If Hy-MT3 still
 fails to load during Auto-Dub, the translate stage automatically falls back to NLLB
 and logs that gender-aware forms are unavailable, instead of aborting the episode.
+If no validated snapshot exists yet (fresh PC), it uses the normal Hugging Face
+loading path, which can download the model on demand. The full fallback reason is
+shown in the app's dismissible error/warning banner under the step bar, with a
+one-click **Copy error** button. If loading fails, the error lists `HF_HOME`,
+`HF_HUB_CACHE` and every searched cache path.
 
 **Gender-aware translation (v0.3.34):** Hindi first-person adjectives/participles
 agree with the speaker's gender, and second-person ones agree with the listener.

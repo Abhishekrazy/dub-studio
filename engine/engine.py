@@ -389,6 +389,8 @@ def op_auto_dub(spec: dict) -> int:
                     # cache/config is unreadable: fall back to NLLB and continue.
                     emit(type="line", i=idx, n=len(steps),
                          msg=f"Hy-MT3 unavailable ({type(hy_exc).__name__}: {str(hy_exc)[:100]}); falling back to NLLB translation")
+                    emit(type="warning",
+                         msg=f"Hy-MT3 unavailable — falling back to NLLB translation (gender-aware forms are disabled for this run).\n{type(hy_exc).__name__}: {hy_exc}")
                     dubber.settings.mt_model = "facebook/nllb-200-distilled-600M"
                     dubber.settings.gender_aware = False
                     dubber._translator = None

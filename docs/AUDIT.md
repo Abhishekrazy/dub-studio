@@ -8,8 +8,11 @@ how much each gap hurts a real episode. This is a working audit, not marketing.
 1. **The installer is only the Rust shell.**
    `Dub Studio_<ver>_x64-setup.exe` / `.msi` do not contain the Python engine, the
    `.venv` (PyTorch ≈ 8 GB), ffmpeg or models (≈ 20 GB). On a fresh PC it opens and
-   says engine not found. There is also no engine-pack bootstrap, code signing or
-   auto-update. This is the single biggest product gap.
+   says engine not found. There is also no engine-pack bootstrap or auto-update.
+   v0.3.36 adds local **self-signed** code signing for the app EXE, MSI and setup
+   EXE plus a current-user trust script; there is still no publicly trusted
+   OV/EV certificate, so SmartScreen on other PCs can keep warning. This is the
+   single biggest product gap.
 2. **Voice cloning was the weakest output stage — now upgraded.**
    VoxCPM2 2B (Apache-2.0, 30 languages incl. Hindi, 48 kHz) is installed and is
    the default when `.venv-voxcpm` + weights exist (otherwise XTTS-v2 fallback).

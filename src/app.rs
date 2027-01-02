@@ -195,6 +195,9 @@ pub struct DubStudioApp {
     batch_running: bool,
     models: Vec<ModelEntry>,
     logs: Vec<String>,
+    last_error: String,
+    last_error_warning: bool,
+    error_copied: bool,
     busy: bool,
     active_stage: Option<String>,
     stage_activity: Vec<String>,
@@ -314,6 +317,9 @@ impl DubStudioApp {
             batch_running: false,
             models: Vec::new(),
             logs,
+            last_error: String::new(),
+            last_error_warning: false,
+            error_copied: false,
             busy: false,
             active_stage: None,
             stage_activity: Vec::new(),
@@ -357,9 +363,15 @@ impl DubStudioApp {
     }
 
     fn run_op(&mut self, spec: Value, ctx: &egui::Context) {
+        // A new operation replaces any previous banner; new errors/warnings repopulate it.
+        self.last_error.clear();
+        self.last_error_warning = false;
+        self.error_copied = false;
         if let Err(e) = self.engine.start(spec, self.tx.clone(), ctx.clone()) {
             self.busy = false;
             self.pill_text = "Error".to_owned();
+            self.last_error = format!("Engine start error: {e}");
+            self.last_error_warning = false;
             self.logs.push(format!("Engine start error: {e}"));
         }
     }
@@ -1060,12 +1072,27 @@ impl DubStudioApp {
                 let msg = v.get("msg").and_then(|x| x.as_str()).unwrap_or("error").to_owned();
                 self.pill_text = "Error".to_owned();
                 self.record_progress(&format!("Error: {msg}"), None);
+                self.last_error = msg.clone();
+                self.last_error_warning = false;
+                self.error_copied = false;
                 self.logs.push(format!("ERROR: {msg}"));
                 if self.batch_running {
                     self.batch_running = false;
                     self.batch_stage = "Error".to_owned();
                     self.batch_logs.push(format!("ERROR: {msg}"));
                 }
+            }
+            "warning" => {
+                // Non-fatal engine warning (e.g. Hy-MT3 fallback to NLLB): keep job running,
+                // but show the full message in the dismissible banner with a Copy button.
+                let msg = v.get("msg").and_then(|x| x.as_str()).unwrap_or("warning").to_owned();
+                self.last_error = msg.clone();
+                self.last_error_warning = true;
+                self.error_copied = false;
+                self.pill_text = "Warning — see banner".to_owned();
+                self.logs.push(format!("WARNING: {msg}"));
+                let first = msg.lines().next().unwrap_or("Warning").chars().take(140).collect::<String>();
+                self.record_progress(&format!("Warning: {first}"), None);
             }
             _ => {}
         }
@@ -1791,7 +1818,8 @@ impl eframe::App for DubStudioApp {
                         self.show_batch = !self.show_batch;
                     }
                     if !self.project.is_empty()
-                        && menubar_btn(ui, &t, false, "Auto-Dub")
+                        && ui
+                            .button(bold_text("Auto-Dub", 12.5))
                             .on_hover_text("One-click smart dub: reuse existing work, fill missing stages, match pitch/emotion and verify the voice")
                             .clicked()
                     {
@@ -1939,6 +1967,50 @@ impl eframe::App for DubStudioApp {
                     }
                 }
             });
+
+        // ============================================================ ALERT BANNER (full error + copy)
+        if !self.last_error.is_empty() {
+            let alert_text = self.last_error.clone();
+            let is_warning = self.last_error_warning;
+            let copied = self.error_copied;
+            let mut do_copy = false;
+            let mut dismiss = false;
+            egui::Panel::top("ui_alert_banner")
+                .frame(egui::Frame::NONE.fill(t.panel).inner_margin(Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, t.danger_border)))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text(if is_warning { "WARNING" } else { "ERROR" }, 11.0).color(t.danger));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(if copied { "Copied ✓" } else { "Copy error" }).clicked() {
+                                do_copy = true;
+                            }
+                            if ui.button("Dismiss").clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+                    egui::Frame::NONE.fill(t.chip).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                        ui.set_width((ui.available_width() - 2.0).max(200.0));
+                        egui::ScrollArea::vertical()
+                            .id_salt("ui_alert_scroll")
+                            .max_height(88.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&alert_text).small().monospace().color(t.ink)).wrap());
+                            });
+                    });
+                });
+            if do_copy {
+                ctx.copy_text(alert_text);
+                self.error_copied = true;
+            }
+            if dismiss {
+                self.last_error.clear();
+                self.last_error_warning = false;
+                self.error_copied = false;
+            }
+        }
 
         // ============================================================ RIGHT DOCK: MONITOR + INSPECTOR
         egui::Panel::right("wb_dock")

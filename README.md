@@ -70,6 +70,25 @@ Bump `version` in `Cargo.toml` before a release so the installers get fresh name
 The MSI/NSIS scripts need WiX 3.14 and NSIS; the paths in `scripts/build-windows.ps1` point at the
 copies shipped with the Tauri CLI (`%LOCALAPPDATA%\tauri\WixTools314`, `%LOCALAPPDATA%\tauri\NSIS`).
 
+### Code signing (self-signed, v0.3.36)
+
+`build-windows.ps1` signs `audio8-dub-app.exe`, the MSI and the NSIS setup EXE with SHA-256 using a
+local self-signed certificate (`CN=Dub Studio (Self-Signed), O=Dub Studio`) with a non-exportable
+private key. The first build creates the certificate in `Cert:\CurrentUser\My` and exports only its public part to
+`certs\DubStudio-SelfSigned.cer`; private keys stay in the certificate store. Pass `-NoSign` to build
+unsigned, or install the Windows SDK (`signtool.exe`) to sign.
+
+To make Windows treat the publisher as verified on this PC, run once:
+
+```powershell
+.\scripts\trust-self-signed.ps1
+```
+
+This adds the public certificate to the current user's `Root` and `TrustedPublisher` stores. A
+self-signed certificate does not replace a publicly trusted OV/EV certificate: PCs that have not
+trusted this certificate, and Windows SmartScreen reputation checks, can still warn about
+downloads. See [docs/SIGNING.md](docs/SIGNING.md) for details and removal instructions.
+
 ## Running from source
 
 The app looks for the data root (`.venv`, `hf-cache`, `ffmpeg`, `dub_output`, `Dubbed`) by walking up
@@ -87,7 +106,9 @@ cargo run --release
 ..\.venv\Scripts\python.exe engine\engine.py --job job.json
 ```
 
-`engine.py` speaks JSON lines on stdout: `{"type": "stage" | "line" | "done" | "error", ...}`.
+`engine.py` speaks JSON lines on stdout: `{"type": "stage" | "line" | "done" | "error" | "warning", ...}`.
+Non-fatal `warning` events (such as Hy-MT3 falling back to NLLB) appear in the
+full-width banner below the step bar, with **Copy error** and **Dismiss** buttons.
 
 ## MCP server
 
