@@ -176,48 +176,117 @@ def _hy_cache_roots() -> list:
     return roots
 
 
-def _hy_local_snapshot(repo_id: str):
-    """Find a complete, valid cached Hy-MT3 snapshot before touching the Hub.
+def _hy_local_snapshot_once(repo_id: str, reasons: list | None = None):
+    """One complete pass over the local Hy-MT3 snapshot candidates.
 
     Loading by repo id can re-resolve the Hub ref; a transient/corrupt config
     resolution then raises AutoConfig 'Unrecognized model'. A validated local
     snapshot path is deterministic and works offline.
     """
     import json
+    import time
     from pathlib import Path
+
+    def note(message: str) -> None:
+        if reasons is not None:
+            reasons.append(message)
 
     repo_name = "models--" + repo_id.replace("/", "--")
     seen = set()
     for hub in _hy_cache_roots():
         try:
-            hub = Path(hub)
-            if hub.exists():
-                hub = hub.resolve()
-        except Exception:  # noqa: BLE001
-            pass
+            hub = Path(hub).resolve()
+        except Exception as exc:  # noqa: BLE001
+            note(f"{hub}: path resolution failed ({type(exc).__name__}: {exc})")
+            continue
         key = str(hub).lower()
         if key in seen:
             continue
         seen.add(key)
-        snap_root = hub / repo_name / "snapshots"
+        repo_dir = hub / repo_name
+        snap_root = repo_dir / "snapshots"
         if not snap_root.is_dir():
+            note(f"{hub}: no snapshots folder for {repo_id}")
             continue
+        candidates = []
+        # Hugging Face keeps the current revision in refs/main. Try that exact
+        # snapshot first so a transient directory-listing problem cannot hide it.
+        ref_file = repo_dir / "refs" / "main"
         try:
-            snapshots = sorted(snap_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
-        except OSError:
-            continue
-        for snap in snapshots:
-            try:
-                cfg = snap / "config.json"
-                data = json.loads(cfg.read_text(encoding="utf-8"))
-                if not data.get("model_type"):
-                    continue
-                weights = ("model.safetensors", "model.safetensors.index.json",
-                           "pytorch_model.bin", "pytorch_model.bin.index.json")
-                if any((snap / w).is_file() for w in weights):
-                    return snap
-            except Exception:  # noqa: BLE001
+            if ref_file.is_file():
+                rev = ref_file.read_text(encoding="utf-8").strip()
+                if rev:
+                    # Do not gate this on is_dir(): validate it by reading the
+                    # config below so a transient stat failure cannot hide it.
+                    candidates.append(snap_root / rev)
+        except Exception as exc:  # noqa: BLE001
+            note(f"{hub}: refs/main unreadable ({type(exc).__name__}: {exc})")
+        try:
+            for snap in sorted(snap_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if snap not in candidates:
+                    candidates.append(snap)
+        except Exception as exc:  # noqa: BLE001
+            note(f"{snap_root}: snapshot listing failed ({type(exc).__name__}: {exc})")
+        if not candidates:
+            note(f"{hub}: no snapshot directories")
+        for snap in candidates:
+            cfg = snap / "config.json"
+            data = None
+            last_exc = None
+            for _attempt in range(3):
+                try:
+                    data = json.loads(cfg.read_text(encoding="utf-8-sig"))
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    time.sleep(0.15)
+            if data is None:
+                note(f"{snap}: config.json unreadable ({type(last_exc).__name__}: {last_exc})")
                 continue
+            if not data.get("model_type"):
+                note(f"{snap}: config.json has no model_type")
+                continue
+            weights = ("model.safetensors", "model.safetensors.index.json",
+                       "pytorch_model.bin", "pytorch_model.bin.index.json")
+            w_exc = None
+            for _attempt in range(3):
+                try:
+                    if any((snap / w).is_file() for w in weights):
+                        return snap
+                    w_exc = None
+                except Exception as exc:  # noqa: BLE001
+                    w_exc = exc
+                time.sleep(0.15)
+            if w_exc is not None:
+                note(f"{snap}: model weights unreadable ({type(w_exc).__name__}: {w_exc})")
+            else:
+                note(f"{snap}: model weights missing")
+    return None
+
+
+def _hy_local_snapshot(repo_id: str, reasons: list | None = None):
+    """Resolve a validated local snapshot, retrying the whole lookup 3 times.
+
+    The retries cover transient failures in refs/main resolution, directory
+    listing, config reading and weight checks before we ever consider the
+    remote repo-id path.
+    """
+    import time
+
+    collected = []
+    for attempt in range(3):
+        pass_issues = []
+        snap = _hy_local_snapshot_once(repo_id, pass_issues)
+        if snap is not None:
+            if reasons is not None:
+                reasons.extend(pass_issues)
+            return snap
+        collected.extend(pass_issues)
+        if attempt < 2:
+            time.sleep(0.2 * (attempt + 1))
+    if reasons is not None:
+        for message in dict.fromkeys(collected):
+            reasons.append(message)
     return None
 
 
@@ -290,8 +359,10 @@ class HyMT3Translator:
                     f"— the model may spill to the CPU and run slowly",
                     flush=True,
                 )
-        local_snap = _hy_local_snapshot(self.model_id)
+        snapshot_issues: list[str] = []
+        local_snap = _hy_local_snapshot(self.model_id, snapshot_issues)
         roots = ", ".join(dict.fromkeys(str(r) for r in _hy_cache_roots())) or "(none)"
+        issue_text = "; ".join(dict.fromkeys(snapshot_issues[:4])) or "no valid snapshot found"
         if local_snap is not None:
             source = str(local_snap)
             local_only = True
@@ -299,12 +370,33 @@ class HyMT3Translator:
             print(f"[translate] loading {self.model_id} ({self.src_lang} -> {self.tgt_lang}) "
                   f"from local snapshot {source} ...", flush=True)
         else:
+            repo_name = "models--" + self.model_id.replace("/", "--")
+            cache_present = False
+            for root in _hy_cache_roots():
+                try:
+                    if os.path.isdir(os.path.join(str(root), repo_name)):
+                        cache_present = True
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+            if cache_present:
+                # A downloaded-but-incomplete cache must raise the actionable
+                # snapshot error, not fall back to repo-id resolution and turn
+                # into a misleading 'Unrecognized model' error.
+                raise RuntimeError(
+                    f"Hy-MT3 cache folder exists but no usable local snapshot validated; "
+                    f"HF_HOME={os.environ.get('HF_HOME')!r}, "
+                    f"HF_HUB_CACHE={os.environ.get('HF_HUB_CACHE')!r}; "
+                    f"searched local caches: {roots}; snapshot check: {issue_text}. "
+                    "Re-download tencent/Hy-MT3-1.8B in Settings → Models."
+                )
             # Fresh PC / model not downloaded yet: keep the normal Hugging Face
             # path (which downloads on demand), but surface the cache search
             # paths if loading still fails.
             source = self.model_id
             local_only = False
-            print(f"[translate] no validated local Hy-MT3 snapshot found (searched: {roots}); "
+            print(f"[translate] no validated local Hy-MT3 snapshot found "
+                  f"(searched: {roots}; snapshot check: {issue_text}); "
                   f"loading/downloading {source} ...", flush=True)
         try:
             cfg = AutoConfig.from_pretrained(source, local_files_only=local_only)
@@ -317,7 +409,7 @@ class HyMT3Translator:
                 f"({type(exc).__name__}: {exc}). "
                 f"HF_HOME={os.environ.get('HF_HOME')!r}, "
                 f"HF_HUB_CACHE={os.environ.get('HF_HUB_CACHE')!r}; "
-                f"searched local caches: {roots}. "
+                f"searched local caches: {roots}; snapshot check: {issue_text}. "
                 "Check network access and/or re-download tencent/Hy-MT3-1.8B in Settings → Models."
             ) from exc
         self._tok = AutoTokenizer.from_pretrained(source, local_files_only=local_only)
